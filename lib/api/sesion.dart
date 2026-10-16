@@ -1,0 +1,112 @@
+import 'package:flutter/foundation.dart';
+
+import 'cliente_api.dart';
+
+enum EstadoSesion { cargando, fuera, dentro }
+
+class Usuario {
+  Usuario.desde(Map<String, dynamic> m)
+      : id = m['id'] as String,
+        nombre = (m['nombre'] ?? '') as String,
+        roles = List<String>.from(m['roles'] as List? ?? const []),
+        permisos = Set<String>.from(m['permisos'] as List? ?? const []),
+        debeCambiarPassword = m['debeCambiarPassword'] == true;
+
+  final String id;
+  final String nombre;
+  final List<String> roles;
+  final Set<String> permisos;
+  final bool debeCambiarPassword;
+
+  bool puede(String permiso) => permisos.contains(permiso);
+  bool puedeAlguno(Iterable<String> p) => p.any(permisos.contains);
+
+  /// Vendedor o distribuidor sin permiso de operar a nombre de otros:
+  /// la API solo le devuelve sus propias jornadas y ventas.
+  bool get esVendedor =>
+      roles.isNotEmpty && roles.every((r) => r == 'VENDEDOR' || r == 'DISTRIBUIDOR') && !puede('operaciones.a_nombre_de');
+
+  String get rolPrincipal {
+    const nombres = {
+      'ADMINISTRADOR': 'Administrador',
+      'SOCIO': 'Socio',
+      'ALMACENERO': 'Almacenero',
+      'VENDEDOR': 'Vendedor',
+      'DISTRIBUIDOR': 'Distribuidor',
+    };
+    return roles.map((r) => nombres[r] ?? r).join(' · ');
+  }
+}
+
+/// Estado de la sesión: login (canal APP), renovación al abrir la app,
+/// cambio obligatorio de contraseña y cierre.
+class Sesion extends ChangeNotifier {
+  Sesion(this.api) {
+    api.alExpirar = () {
+      if (estado == EstadoSesion.dentro) _salir('Su sesión expiró. Ingrese nuevamente.');
+    };
+  }
+
+  final ClienteApi api;
+  EstadoSesion estado = EstadoSesion.cargando;
+  Usuario? usuario;
+  String? aviso;
+
+  bool puede(String permiso) => usuario?.puede(permiso) ?? false;
+
+  /// Al abrir la app: si hay refresh guardado, se renueva la sesión.
+  Future<void> iniciar() async {
+    if (await api.leerRefreshGuardado() == null) return _set(EstadoSesion.fuera);
+    try {
+      final r = await api.renovar();
+      if (r == null) return _set(EstadoSesion.fuera);
+      usuario = Usuario.desde(r['usuario'] as Map<String, dynamic>);
+      _set(EstadoSesion.dentro);
+    } on ApiError catch (e) {
+      // Sin red se conserva el token para reintentar; con 401 ya se borró
+      aviso = e.status == 401 ? null : e.texto;
+      _set(EstadoSesion.fuera);
+    }
+  }
+
+  Future<void> ingresar(String usuarioTexto, String password) async {
+    final r = await api.post('/auth/login', {'usuario': usuarioTexto.trim(), 'password': password, 'canal': 'APP'})
+        as Map<String, dynamic>;
+    await api.guardarSesion(access: r['accessToken'] as String, refresh: r['refreshToken'] as String);
+    usuario = Usuario.desde(r['usuario'] as Map<String, dynamic>);
+    aviso = null;
+    _set(EstadoSesion.dentro);
+  }
+
+  Future<void> cambiarPassword(String actual, String nueva) async {
+    final r = await api.post('/auth/cambiar-password', {
+      'actual': actual,
+      'nueva': nueva,
+      if (api.refreshToken != null) 'refreshToken': api.refreshToken,
+    }) as Map<String, dynamic>;
+    await api.guardarSesion(access: r['accessToken'] as String);
+    usuario = Usuario.desde(r['usuario'] as Map<String, dynamic>);
+    notifyListeners();
+  }
+
+  Future<void> cerrar() async {
+    try {
+      await api.post('/auth/logout', {'refreshToken': api.refreshToken});
+    } catch (_) {
+      // Aunque falle la red, la sesión local se borra igual
+    }
+    await _salir(null);
+  }
+
+  Future<void> _salir(String? mensaje) async {
+    await api.borrarSesion();
+    usuario = null;
+    aviso = mensaje;
+    _set(EstadoSesion.fuera);
+  }
+
+  void _set(EstadoSesion e) {
+    estado = e;
+    notifyListeners();
+  }
+}
