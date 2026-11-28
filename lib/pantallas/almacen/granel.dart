@@ -897,16 +897,36 @@ class _NuevoDepositoState extends State<NuevoDeposito> {
 
 // ─── Recepción de turriles ───
 
+final _numeroTurril = RegExp(r'^(.*?)(\d+)$');
+
+/// Reparte números desde [primero] en orden, saltando los escritos a mano (igual que el servidor).
+String Function() _numerador(String primero, [Iterable<String> evitar = const []]) {
+  final m = _numeroTurril.firstMatch(primero.trim());
+  final prefijo = m?.group(1) ?? '${primero.trim()}-';
+  final ancho = m?.group(2)!.length ?? 3;
+  var n = m != null ? int.parse(m.group(2)!) : 1;
+  final ocupados = {for (final x in evitar) x.trim().toUpperCase()};
+  return () {
+    String numero;
+    do {
+      numero = '$prefijo${'${n++}'.padLeft(ancho, '0')}'.toUpperCase();
+    } while (ocupados.contains(numero));
+    ocupados.add(numero);
+    return numero;
+  };
+}
+
 class _FilaTurril {
   _FilaTurril({this.vence, String numero = '', String litros = '', String capacidad = ''})
       : numero = TextEditingController(text: numero),
         litros = TextEditingController(text: litros),
         capacidad = TextEditingController(text: capacidad);
 
+  /// Vacío = se asigna el siguiente número libre.
   final TextEditingController numero;
   final TextEditingController litros;
 
-  /// Vacío = la capacidad configurada por turril.
+  /// Litros que le caben (varía: 200, 250...). Obligatoria.
   final TextEditingController capacidad;
   DateTime? vence;
 
@@ -940,7 +960,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   DateTime _fecha = DateTime.now();
   bool _guardando = false;
   Map<String, dynamic>? _prestamos;
-  double? _litrosPorTurril;
+  String? _siguienteNumero;
   List<Map<String, dynamic>> _usuarios = const [];
   String? _recibidoPor;
 
@@ -952,8 +972,10 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
     api.get('/granel/prestamos').then((r) {
       if (mounted) setState(() => _prestamos = (r as Map).cast<String, dynamic>());
     }).catchError((_) {});
+    // Para mostrar qué número le tocará a cada turril
     api.get('/granel/resumen').then((r) {
-      if (mounted) setState(() => _litrosPorTurril = aNum((r as Map)['litrosPorTurril']));
+      final n = (r as Map)['siguienteNumero'];
+      if (mounted && n is String) setState(() => _siguienteNumero = n);
     }).catchError((_) {});
     if (usuarioDe(context).puede('operaciones.a_nombre_de')) {
       api.get('/usuarios/opciones', {'rol': 'ALMACENERO,ADMINISTRADOR'}).then((r) {
@@ -983,22 +1005,18 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
     });
   }
 
-  /// Genera N filas numeradas (p. ej. T-101, T-102…) con el mismo vencimiento, litros y capacidad.
+  /// Genera N filas con el mismo vencimiento, litros y capacidad. Sin primer número, se numeran solas.
   void _generar() {
     final n = int.tryParse(_cantidad.text) ?? 0;
     if (n < 1 || n > 200) return avisar(context, 'La cantidad debe estar entre 1 y 200', error: true);
     final texto = _primerNumero.text.trim();
-    if (texto.isEmpty) return avisar(context, 'Indique el primer número (p. ej. T-101)', error: true);
-    final m = RegExp(r'^(.*?)(\d+)$').firstMatch(texto);
-    final base = m?.group(1) ?? '$texto-';
-    final inicio = m != null ? int.parse(m.group(2)!) : 1;
-    final ancho = m?.group(2)!.length ?? 0;
+    final siguiente = texto.isEmpty ? null : _numerador(texto);
     final litrosTxt = _litrosComun.text.trim();
     final capacidadTxt = _capacidadComun.text.trim();
     final nuevas = [
       for (var i = 0; i < n; i++)
         _FilaTurril(
-          numero: '$base${'${inicio + i}'.padLeft(ancho, '0')}',
+          numero: siguiente?.call() ?? '',
           vence: _venceComun,
           litros: litrosTxt,
           capacidad: capacidadTxt,
@@ -1020,6 +1038,14 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
     }, [f]);
   }
 
+  /// Número que le tocará a cada fila sin número (el servidor lo confirma al guardar).
+  List<String?> get _automaticos {
+    final proximo = _siguienteNumero == null
+        ? null
+        : _numerador(_siguienteNumero!, [for (final f in _filas) if (f.numero.text.trim().isNotEmpty) f.numero.text]);
+    return [for (final f in _filas) f.numero.text.trim().isEmpty ? proximo?.call() : null];
+  }
+
   int? get _nPropios => int.tryParse(_propios.text);
   int get _nDevueltos => int.tryParse(_devueltos.text) ?? 0;
   int get _debemosAntes => _debemosA(_prestamos, _proveedor.text);
@@ -1027,27 +1053,22 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   Future<void> _guardar() async {
     if (_proveedor.text.trim().isEmpty) return avisar(context, 'Indique el proveedor', error: true);
     final numeros = <String>{};
+    final automaticos = _automaticos;
     for (final (i, f) in _filas.indexed) {
-      final numero = f.numero.text.trim();
-      if (numero.isEmpty || f.vence == null) {
-        return avisar(context, 'Turril ${i + 1}: falta el número o la fecha de vencimiento', error: true);
+      final escrito = f.numero.text.trim().toUpperCase();
+      final numero = escrito.isNotEmpty ? escrito : automaticos[i] ?? 'de la fila ${i + 1}';
+      if (escrito.isNotEmpty && !numeros.add(escrito)) return avisar(context, 'El número $escrito está repetido', error: true);
+      if (f.vence == null) return avisar(context, 'Turril $numero: falta la fecha de vencimiento', error: true);
+      final c = _decimal(f.capacidad.text);
+      if (c == null || c <= 0) {
+        return avisar(context, 'Turril $numero: indique su capacidad (200 L, 250 L...)', error: true);
       }
-      if (!numeros.add(numero.toUpperCase())) return avisar(context, 'El número $numero está repetido', error: true);
       final l = _decimal(f.litros.text);
       if (f.litros.text.trim().isNotEmpty && (l == null || l <= 0)) {
         return avisar(context, 'Turril $numero: los litros deben ser mayores a 0', error: true);
       }
-      final c = _decimal(f.capacidad.text);
-      if (f.capacidad.text.trim().isNotEmpty && (c == null || c <= 0)) {
-        return avisar(context, 'Turril $numero: la capacidad debe ser mayor a 0', error: true);
-      }
-      final cap = c ?? _litrosPorTurril;
-      if (l != null && cap != null && l > cap) {
-        return avisar(
-          context,
-          'Turril $numero: no puede tener más de ${_num(cap)} L. Si el turril es más grande, indique su capacidad.',
-          error: true,
-        );
+      if (l != null && l > c) {
+        return avisar(context, 'Turril $numero: no puede tener más de ${_num(c)} L (su capacidad)', error: true);
       }
     }
     final propios = _nPropios;
@@ -1062,7 +1083,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
     final turriles = [
       for (final f in _filas)
         {
-          'numero': f.numero.text.trim(),
+          if (f.numero.text.trim().isNotEmpty) 'numero': f.numero.text.trim(),
           'fechaVencimiento': diaApi(f.vence!),
           'litros': ?_decimal(f.litros.text),
           'capacidadLitros': ?_decimal(f.capacidad.text),
@@ -1114,6 +1135,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   @override
   Widget build(BuildContext context) {
     final conocidos = _proveedoresDe(_prestamos);
+    final automaticos = _automaticos;
     return Scaffold(
       appBar: AppBar(title: const Text('Recepción de turriles')),
       body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
@@ -1150,7 +1172,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
         Bloque(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('Genera varios turriles numerados con el mismo vencimiento, litros y capacidad.',
+            const Text('Genera varios turriles con el mismo vencimiento, litros y capacidad.',
                 style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
             const SizedBox(height: 10),
             Row(children: [
@@ -1167,7 +1189,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
               Expanded(
                 child: TextField(
                   controller: _primerNumero,
-                  decoration: const InputDecoration(labelText: 'Primer número', hintText: 'T-101', isDense: true),
+                  decoration: const InputDecoration(labelText: 'Primer número', hintText: 'Automático', isDense: true),
                 ),
               ),
             ]),
@@ -1199,10 +1221,10 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
               controller: _capacidadComun,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               inputFormatters: _decimales,
-              decoration: InputDecoration(
-                labelText: 'Capacidad c/u',
-                hintText: _litrosPorTurril != null ? _num(_litrosPorTurril!) : null,
-                helperText: 'Solo si el turril es de otro tamaño (p. ej. 250 L)',
+              decoration: const InputDecoration(
+                labelText: 'Capacidad c/u *',
+                hintText: 'Ej.: 200, 250',
+                helperText: 'Cuántos litros le caben a cada turril',
                 suffixText: 'L',
                 isDense: true,
               ),
@@ -1223,7 +1245,13 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
                   Expanded(
                     child: TextField(
                       controller: f.numero,
-                      decoration: InputDecoration(labelText: 'Número del turril ${i + 1} *', isDense: true),
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Turril ${i + 1} · número',
+                        hintText: automaticos[i] != null ? '${automaticos[i]} (automático)' : 'Automático',
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        isDense: true,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1257,12 +1285,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
                       controller: f.capacidad,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       inputFormatters: _decimales,
-                      decoration: InputDecoration(
-                        labelText: 'Capacidad',
-                        hintText: _litrosPorTurril != null ? _num(_litrosPorTurril!) : null,
-                        suffixText: 'L',
-                        isDense: true,
-                      ),
+                      decoration: const InputDecoration(labelText: 'Capacidad *', suffixText: 'L', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 40),
@@ -1283,8 +1306,8 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text(
-            'Litros sin llenar = turril lleno. Capacidad sin llenar = '
-            '${_litrosPorTurril != null ? '${_num(_litrosPorTurril!)} L' : 'la configurada'}; indíquela si el turril es de otro tamaño.',
+            'El número se asigna solo${_siguienteNumero != null ? ' (sigue el $_siguienteNumero)' : ''}; '
+            'escríbalo solo si el turril ya trae uno. Indique la capacidad de cada turril. Litros sin llenar = turril lleno.',
             style: const TextStyle(fontSize: 12.5, color: Marca.tintaSuave),
           ),
         ),
