@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,10 +7,35 @@ import '../../tema.dart';
 import '../../util/formato.dart';
 import '../../widgets/comunes.dart';
 
-const _estados = {'LLENO': 'Lleno', 'EN_USO': 'En uso', 'VACIO': 'Vacío', 'INACTIVO': 'Inactivo'};
-const _tipoPrestamo = {'PRESTAMO': 'Nos prestó', 'DEVOLUCION': 'Le devolvimos', 'AJUSTE': 'Ajuste'};
+// Igual que la web (panel/granel): turriles y tanques, recepciones y turriles prestados.
+
+const _estados = {'LLENO': 'Lleno', 'EN_USO': 'En uso', 'VACIO': 'Vacío', 'INACTIVO': 'Dado de baja'};
+const _tipoPrestamo = {'PRESTAMO': 'Nos prestó', 'DEVOLUCION': 'Devolución', 'AJUSTE': 'Ajuste'};
+const _tipoMovimiento = {
+  'SALDO_INICIAL': 'Saldo inicial',
+  'RECEPCION': 'Recepción',
+  'CONSUMO_PRODUCCION': 'Producción',
+  'AJUSTE': 'Ajuste',
+  'ANULACION': 'Anulación',
+};
 
 final _soloDigitos = [FilteringTextInputFormatter.digitsOnly];
+final _decimales = [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))];
+
+double? _decimal(String s) => double.tryParse(s.trim().replaceAll(',', '.'));
+String _num(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+String _nombre(Map<String, dynamic> d) => '${d['tipo'] == 'TANQUE' ? 'Tanque' : 'Turril'} ${d['numero']}';
+String _plural(int n, String uno, String varios) => '$n ${n == 1 ? uno : varios}';
+
+/// Mediodía en Bolivia, para que la fecha elegida no se corra un día al guardarse.
+String _fechaApi(DateTime d) => '${diaApi(d)}T12:00:00-04:00';
+
+Future<DateTime?> _elegirDia(BuildContext context, DateTime? inicial, {bool futuro = true}) => showDatePicker(
+      context: context,
+      initialDate: inicial ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: futuro ? DateTime(DateTime.now().year + 10) : DateTime.now(),
+    );
 
 /// Turriles que le debemos a un proveedor (sin distinguir mayúsculas ni espacios).
 int _debemosA(Map<String, dynamic>? prestamos, String proveedor) {
@@ -20,7 +47,30 @@ int _debemosA(Map<String, dynamic>? prestamos, String proveedor) {
   return 0;
 }
 
-// ─── Turriles y tanques ───
+List<String> _proveedoresDe(Map<String, dynamic>? prestamos) => [
+      for (final p in (prestamos?['proveedores'] as List? ?? const [])) '${p['proveedor']}',
+    ];
+
+/// Botones con los proveedores ya registrados, para no escribirlos con otra grafía.
+class _SugerenciasProveedor extends StatelessWidget {
+  const _SugerenciasProveedor({required this.proveedores, required this.elegir});
+
+  final List<String> proveedores;
+  final ValueChanged<String> elegir;
+
+  @override
+  Widget build(BuildContext context) {
+    if (proveedores.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(spacing: 6, runSpacing: 4, children: [
+        for (final p in proveedores) ActionChip(label: Text(p), onPressed: () => elegir(p)),
+      ]),
+    );
+  }
+}
+
+// ─── Pantalla principal ───
 
 class PantallaGranel extends StatefulWidget {
   const PantallaGranel({super.key});
@@ -30,160 +80,268 @@ class PantallaGranel extends StatefulWidget {
 }
 
 class _PantallaGranelState extends State<PantallaGranel> {
-  final _vista = GlobalKey<VistaAsyncState<(Map<String, dynamic>, List<Map<String, dynamic>>, Map<String, dynamic>)>>();
-  String _filtro = 'DISPONIBLES';
+  int _seccion = 0;
+
+  /// Sube cada vez que algo cambia, para que las tres secciones se recarguen.
+  int _version = 0;
+
+  void _cambio() => setState(() => _version++);
 
   Future<void> _abrir(Widget pantalla) async {
     final cambio = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => pantalla));
-    if (cambio == true) _vista.currentState?.recargar();
+    if (cambio == true) _cambio();
   }
 
   @override
   Widget build(BuildContext context) {
     final gestiona = usuarioDe(context).puede('granel.gestionar');
-    const filtros = {'DISPONIBLES': 'Con aceite', 'VACIO': 'Vacíos', '': 'Todos'};
     return Scaffold(
       appBar: AppBar(title: const Text('Aceite a granel'), actions: [
-        IconButton(
-          tooltip: 'Turriles prestados',
-          onPressed: () => _abrir(const PantallaPrestados()),
-          icon: const Icon(Icons.handshake_outlined),
-        ),
-        IconButton(
-          tooltip: 'Recepciones',
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _Recepciones())),
-          icon: const Icon(Icons.history),
-        ),
+        if (gestiona)
+          IconButton(
+            tooltip: 'Tanque / saldo inicial',
+            onPressed: () => _abrir(const NuevoDeposito()),
+            icon: const Icon(Icons.add_box_outlined),
+          ),
       ]),
       floatingActionButton: gestiona
           ? FloatingActionButton.extended(
               onPressed: () => _abrir(const NuevaRecepcion()),
-              icon: const Icon(Icons.add),
+              icon: const Icon(Icons.local_shipping_outlined),
               label: const Text('Recibir turriles'),
             )
           : null,
-      body: VistaAsync<(Map<String, dynamic>, List<Map<String, dynamic>>, Map<String, dynamic>)>(
-        key: _vista,
-        cargar: () async {
-          final api = apiDe(context);
-          final r = await Future.wait([api.get('/granel/resumen'), api.get('/granel', {'estado': _filtro}), api.get('/granel/prestamos')]);
-          return (
-            (r[0] as Map).cast<String, dynamic>(),
-            (r[1] as List).cast<Map<String, dynamic>>(),
-            (r[2] as Map).cast<String, dynamic>(),
-          );
-        },
-        builder: (context, datos, recargar) {
-          final (resumen, depositos, prestamos) = datos;
-          final debemos = aInt(prestamos['totalDebemos']);
-          return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 88), children: [
-            Bloque(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(litros(resumen['totalLitros']), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Marca.verde)),
-                Text('${resumen['vista']?['texto'] ?? ''}', style: const TextStyle(color: Marca.tintaSuave)),
-                const SizedBox(height: 8),
-                Dato('Llenos / en uso', '${resumen['llenos']} / ${resumen['enUso']}'),
-                if (aInt(resumen['vencidos']?['cantidad']) > 0)
-                  Dato('Vencidos', '${resumen['vencidos']['cantidad']} · ${litros(resumen['vencidos']['litros'])}', color: Marca.tomate),
-                if (aInt(resumen['porVencer']?['cantidad']) > 0)
-                  Dato('Por vencer', '${resumen['porVencer']['cantidad']} · ${litros(resumen['porVencer']['litros'])}'),
-              ]),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Turriles y tanques', textAlign: TextAlign.center)),
+                ButtonSegment(value: 1, label: Text('Recepciones')),
+                ButtonSegment(value: 2, label: Text('Prestados')),
+              ],
+              selected: {_seccion},
+              onSelectionChanged: (s) => setState(() => _seccion = s.first),
             ),
-            const SizedBox(height: 8),
-            Bloque(
-              onTap: () => _abrir(const PantallaPrestados()),
-              padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
-              child: Row(children: [
-                const Icon(Icons.handshake_outlined, color: Marca.verdeVivo),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    debemos == 0 ? 'No le debemos turriles a ningún proveedor' : 'Le debemos $debemos turril${debemos == 1 ? '' : 'es'} a proveedores',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-                const Icon(Icons.chevron_right, color: Marca.tintaSuave),
-              ]),
-            ),
-            const SizedBox(height: 10),
-            Wrap(spacing: 6, children: [
-              for (final f in filtros.entries)
-                ChoiceChip(
-                  label: Text(f.value),
-                  selected: _filtro == f.key,
-                  onSelected: (_) {
-                    setState(() => _filtro = f.key);
-                    recargar();
-                  },
-                ),
-            ]),
-            const SizedBox(height: 8),
-            if (depositos.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(top: 24),
-                child: Center(child: Text('No hay turriles en este filtro.', style: TextStyle(color: Marca.tintaSuave))),
-              ),
-            for (final d in depositos)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _TarjetaDeposito(
-                  d: d,
-                  onTap: gestiona && d['estado'] != 'INACTIVO'
-                      ? () async {
-                          if (await _medir(context, d)) recargar();
-                        }
-                      : null,
-                ),
-              ),
-          ]);
-        },
-      ),
-    );
-  }
-
-  /// Ajuste por medición: se indica cuánto aceite queda realmente en el turril.
-  Future<bool> _medir(BuildContext context, Map<String, dynamic> d) async {
-    final saldo = TextEditingController(text: _num(aNum(d['saldoLitros'])));
-    final motivo = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text('Medir ${_nombre(d)}'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('Saldo en el sistema: ${litros(d['saldoLitros'])}', style: const TextStyle(color: Marca.tintaSuave)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: saldo,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
-            decoration: const InputDecoration(labelText: 'Litros medidos', suffixText: 'L'),
           ),
-          const SizedBox(height: 12),
-          TextField(controller: motivo, decoration: const InputDecoration(labelText: 'Motivo *')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Ajustar')),
-        ],
-      ),
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: _seccion,
+            children: [
+              _Depositos(version: _version, abrir: _abrir, verPrestados: () => setState(() => _seccion = 2)),
+              _Recepciones(version: _version),
+              _Prestados(version: _version, alCambiar: _cambio),
+            ],
+          ),
+        ),
+      ]),
     );
-    final valor = double.tryParse(saldo.text.replaceAll(',', '.'));
-    if (ok != true || !context.mounted) return false;
-    if (valor == null || valor < 0) {
-      avisar(context, 'Indique los litros medidos', error: true);
-      return false;
-    }
-    final r = await ejecutar(
-      context,
-      () => apiDe(context).post('/granel/${d['id']}/ajuste', {'saldoRealLitros': valor, 'motivo': motivo.text.trim()}),
-      exito: 'Saldo ajustado',
-    );
-    return r != null;
   }
 }
 
-String _num(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
-String _nombre(Map<String, dynamic> d) => '${d['tipo'] == 'TANQUE' ? 'Tanque' : 'Turril'} ${d['numero']}';
+// ─── Turriles y tanques ───
+
+typedef _DatosDepositos = (Map<String, dynamic>, List<Map<String, dynamic>>, Map<String, dynamic>);
+
+class _Depositos extends StatefulWidget {
+  const _Depositos({required this.version, required this.abrir, required this.verPrestados});
+
+  final int version;
+  final Future<void> Function(Widget) abrir;
+  final VoidCallback verPrestados;
+
+  @override
+  State<_Depositos> createState() => _DepositosState();
+}
+
+class _DepositosState extends State<_Depositos> {
+  final _vista = GlobalKey<VistaAsyncState<_DatosDepositos>>();
+  final _buscar = TextEditingController();
+  Timer? _espera;
+  String _estado = 'DISPONIBLES';
+  String _tipo = '';
+
+  static const _filtrosEstado = {
+    'DISPONIBLES': 'Con aceite',
+    'LLENO': 'Llenos',
+    'EN_USO': 'En uso',
+    'VACIO': 'Vacíos',
+    'INACTIVO': 'Dados de baja',
+    '': 'Todos',
+  };
+  static const _filtrosTipo = {'': 'Todos', 'TURRIL': 'Turriles', 'TANQUE': 'Tanques'};
+
+  @override
+  void didUpdateWidget(_Depositos anterior) {
+    super.didUpdateWidget(anterior);
+    if (anterior.version != widget.version) _vista.currentState?.recargar();
+  }
+
+  @override
+  void dispose() {
+    _espera?.cancel();
+    _buscar.dispose();
+    super.dispose();
+  }
+
+  void _filtrar(VoidCallback cambio) {
+    setState(cambio);
+    _vista.currentState?.recargar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return VistaAsync<_DatosDepositos>(
+      key: _vista,
+      cargar: () async {
+        final api = apiDe(context);
+        final q = _buscar.text.trim();
+        final r = await Future.wait([
+          api.get('/granel/resumen'),
+          api.get('/granel', {
+            if (_estado.isNotEmpty) 'estado': _estado,
+            if (_tipo.isNotEmpty) 'tipo': _tipo,
+            if (q.isNotEmpty) 'q': q,
+          }),
+          api.get('/granel/prestamos'),
+        ]);
+        return (
+          (r[0] as Map).cast<String, dynamic>(),
+          (r[1] as List).cast<Map<String, dynamic>>(),
+          (r[2] as Map).cast<String, dynamic>(),
+        );
+      },
+      builder: (context, datos, recargar) {
+        final (resumen, depositos, prestamos) = datos;
+        final debemos = aInt(prestamos['totalDebemos']);
+        final conDeuda = (prestamos['proveedores'] as List? ?? const []).where((p) => aInt(p['debemos']) > 0).length;
+        final porVencer = aInt(resumen['porVencer']?['cantidad']);
+        final vencidos = aInt(resumen['vencidos']?['cantidad']);
+        return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 88), children: [
+          Bloque(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Disponible', style: TextStyle(color: Marca.tintaSuave)),
+              Text('${resumen['vista']?['texto'] ?? litros(resumen['totalLitros'])}',
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Marca.verde)),
+              Text(_plural(aInt(resumen['depositos']), 'depósito', 'depósitos'),
+                  style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
+              const SizedBox(height: 8),
+              Dato('Llenos / en uso', '${aInt(resumen['llenos'])} / ${aInt(resumen['enUso'])}'),
+              Dato(
+                'Por vencer',
+                porVencer == 0 ? '0' : '$porVencer · ${resumen['porVencer']?['vista']?['texto'] ?? ''}',
+                color: porVencer > 0 ? Marca.ambar : null,
+              ),
+              Dato(
+                'Vencidos (no usar)',
+                vencidos == 0 ? '0' : '$vencidos · ${resumen['vencidos']?['vista']?['texto'] ?? ''}',
+                color: vencidos > 0 ? Marca.tomate : null,
+              ),
+            ]),
+          ),
+          const SizedBox(height: 8),
+          Bloque(
+            onTap: widget.verPrestados,
+            padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+            child: Row(children: [
+              const Icon(Icons.handshake_outlined, color: Marca.verdeVivo),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Turriles prestados: $debemos', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                    debemos == 0
+                        ? 'No le debemos turriles a ningún proveedor'
+                        : 'Le debemos a ${_plural(conDeuda, 'proveedor', 'proveedores')}',
+                    style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
+                  ),
+                ]),
+              ),
+              const Icon(Icons.chevron_right, color: Marca.tintaSuave),
+            ]),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _buscar,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              labelText: 'Buscar',
+              hintText: 'Número o proveedor',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              suffixIcon: _buscar.text.isEmpty
+                  ? null
+                  : IconButton(tooltip: 'Limpiar', icon: const Icon(Icons.close), onPressed: () => _filtrar(_buscar.clear)),
+            ),
+            onChanged: (_) {
+              setState(() {});
+              _espera?.cancel();
+              _espera = Timer(const Duration(milliseconds: 400), () => _vista.currentState?.recargar());
+            },
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (final f in _filtrosEstado.entries)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(f.value),
+                    selected: _estado == f.key,
+                    onSelected: (_) => _filtrar(() => _estado = f.key),
+                  ),
+                ),
+            ]),
+          ),
+          const SizedBox(height: 4),
+          Wrap(spacing: 6, children: [
+            for (final f in _filtrosTipo.entries)
+              ChoiceChip(
+                label: Text(f.value),
+                selected: _tipo == f.key,
+                onSelected: (_) => _filtrar(() => _tipo = f.key),
+              ),
+          ]),
+          const SizedBox(height: 8),
+          if (depositos.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 24),
+              child: Center(child: Text('No hay turriles ni tanques en este filtro.', style: TextStyle(color: Marca.tintaSuave))),
+            ),
+          for (final d in depositos)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _TarjetaDeposito(d: d, onTap: () => widget.abrir(DetalleDeposito(id: '${d['id']}'))),
+            ),
+        ]);
+      },
+    );
+  }
+}
+
+class _BarraSaldo extends StatelessWidget {
+  const _BarraSaldo({required this.saldo, required this.capacidad, this.vencido = false});
+
+  final double saldo;
+  final double capacidad;
+  final bool vencido;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: LinearProgressIndicator(
+          value: capacidad > 0 ? (saldo / capacidad).clamp(0, 1) : 0,
+          minHeight: 6,
+          backgroundColor: Marca.verde.withValues(alpha: 0.08),
+          color: vencido ? Marca.tomate : Marca.oro,
+        ),
+      );
+}
 
 class _TarjetaDeposito extends StatelessWidget {
   const _TarjetaDeposito({required this.d, this.onTap});
@@ -204,30 +362,535 @@ class _TarjetaDeposito extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(_nombre(d), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
               Text(
-                [d['insumo']?['nombre'], if ('${d['proveedor'] ?? ''}'.isNotEmpty) d['proveedor'], 'vence ${dia(d['fechaVencimiento'])}'].join(' · '),
+                [
+                  if ('${d['proveedor'] ?? ''}'.isNotEmpty) d['proveedor'],
+                  if (d['fechaVencimiento'] != null) 'vence ${dia(d['fechaVencimiento'])}',
+                ].join(' · '),
                 style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
               ),
             ]),
           ),
-          Text(litros(saldo), style: const TextStyle(fontWeight: FontWeight.w800, color: Marca.verde)),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text(litros(saldo), style: const TextStyle(fontWeight: FontWeight.w800, color: Marca.verde)),
+            Text('de ${_num(capacidad)} L', style: const TextStyle(color: Marca.tintaSuave, fontSize: 12)),
+          ]),
         ]),
         const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: capacidad > 0 ? (saldo / capacidad).clamp(0, 1) : 0,
-            minHeight: 6,
-            backgroundColor: Marca.verde.withValues(alpha: 0.08),
-            color: d['vencido'] == true ? Marca.tomate : Marca.oro,
-          ),
-        ),
+        _BarraSaldo(saldo: saldo, capacidad: capacidad, vencido: d['vencido'] == true),
         const SizedBox(height: 8),
         Wrap(spacing: 6, runSpacing: 6, children: [
+          if (d['tipo'] == 'TANQUE') const Etiqueta('Tanque', color: Marca.verde),
           Etiqueta(_estados[d['estado']] ?? '${d['estado']}', color: Etiqueta.deEstado('${d['estado']}')),
           if (d['vencido'] == true) const Etiqueta('Vencido', color: Marca.tomate),
-          if (d['porVencer'] == true) Etiqueta('Vence en ${d['diasParaVencer']} días', color: Etiqueta.deEstado('PENDIENTE')),
+          if (d['porVencer'] == true) Etiqueta('Vence en ${_plural(aInt(d['diasParaVencer']), 'día', 'días')}', color: Marca.ambar),
         ]),
       ]),
+    );
+  }
+}
+
+// ─── Detalle de un turril o tanque ───
+
+class DetalleDeposito extends StatefulWidget {
+  const DetalleDeposito({super.key, required this.id});
+
+  final String id;
+
+  @override
+  State<DetalleDeposito> createState() => _DetalleDepositoState();
+}
+
+class _DetalleDepositoState extends State<DetalleDeposito> {
+  final _vista = GlobalKey<VistaAsyncState<Map<String, dynamic>>>();
+  bool _cambio = false;
+  String? _titulo;
+
+  String get _ruta => '/granel/${widget.id}';
+
+  Future<void> _hacer(Future<Object?> Function() accion, String exito) async {
+    final r = await ejecutar(context, accion, exito: exito);
+    if (r != null) {
+      _cambio = true;
+      _vista.currentState?.recargar();
+    }
+  }
+
+  Future<void> _editar(Map<String, dynamic> d) async {
+    final numero = TextEditingController(text: '${d['numero']}');
+    final proveedor = TextEditingController(text: '${d['proveedor'] ?? ''}');
+    DateTime? vence = d['fechaVencimiento'] != null ? DateTime.tryParse('${d['fechaVencimiento']}')?.toLocal() : null;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: const Text('Editar datos'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            TextField(controller: numero, decoration: const InputDecoration(labelText: 'Número / código *')),
+            const SizedBox(height: 12),
+            TextField(controller: proveedor, decoration: const InputDecoration(labelText: 'Proveedor')),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final x = await _elegirDia(c, vence);
+                    if (x != null) setD(() => vence = x);
+                  },
+                  icon: const Icon(Icons.event_busy_outlined, size: 18),
+                  label: Text(vence == null ? 'Sin vencimiento' : 'Vence ${dia(diaApi(vence!))}'),
+                ),
+              ),
+              if (vence != null)
+                IconButton(tooltip: 'Quitar vencimiento', onPressed: () => setD(() => vence = null), icon: const Icon(Icons.close)),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Guardar')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (numero.text.trim().isEmpty) return avisar(context, 'Indique el número o código', error: true);
+    await _hacer(
+      () => apiDe(context).patch(_ruta, {
+        'numero': numero.text.trim(),
+        'proveedor': proveedor.text.trim(),
+        'fechaVencimiento': vence == null ? null : diaApi(vence!),
+      }),
+      'Datos guardados',
+    );
+  }
+
+  /// Ajuste por medición: se indica cuánto aceite tiene realmente.
+  Future<void> _ajustar(Map<String, dynamic> d) async {
+    final actual = aNum(d['saldoLitros']);
+    final capacidad = aNum(d['capacidadLitros']);
+    final saldo = TextEditingController(text: _num(actual));
+    final motivo = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) {
+          final real = _decimal(saldo.text);
+          final dif = real == null ? null : real - actual;
+          return AlertDialog(
+            title: const Text('Ajustar saldo'),
+            content: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('Saldo registrado: ${litros(actual)}. Indique lo que realmente tiene (medición, derrame, descarte).',
+                    style: const TextStyle(color: Marca.tintaSuave)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: saldo,
+                  onChanged: (_) => setD(() {}),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: _decimales,
+                  decoration: InputDecoration(
+                    labelText: 'Saldo real *',
+                    suffixText: 'L',
+                    helperText: dif == null || dif == 0 ? 'Sin diferencia' : 'Diferencia: ${dif > 0 ? '+' : ''}${_num(dif)} L',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: motivo,
+                  onChanged: (_) => setD(() {}),
+                  decoration: const InputDecoration(labelText: 'Motivo *', hintText: 'Ej.: medición con varilla, derrame'),
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+              FilledButton(
+                onPressed: dif == null || dif == 0 || motivo.text.trim().length < 3 ? null : () => Navigator.pop(c, true),
+                child: const Text('Ajustar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final valor = _decimal(saldo.text);
+    if (valor == null || valor < 0) return avisar(context, 'Indique el saldo real en litros', error: true);
+    if (capacidad > 0 && valor > capacidad) return avisar(context, 'No puede tener más de ${_num(capacidad)} L', error: true);
+    await _hacer(
+      () => apiDe(context).post('$_ruta/ajuste', {'saldoRealLitros': valor, 'motivo': motivo.text.trim()}),
+      'Saldo ajustado',
+    );
+  }
+
+  Future<void> _cargar(Map<String, dynamic> d) async {
+    final libre = aNum(d['capacidadLitros']) - aNum(d['saldoLitros']);
+    final cantidad = TextEditingController();
+    final obs = TextEditingController();
+    DateTime? vence;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: Text('Cargar ${_nombre(d)}'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              TextField(
+                controller: cantidad,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: _decimales,
+                decoration: InputDecoration(labelText: 'Litros *', suffixText: 'L', helperText: 'Espacio libre: ${_num(libre)} L'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final x = await _elegirDia(c, vence);
+                  if (x != null) setD(() => vence = x);
+                },
+                icon: const Icon(Icons.event_busy_outlined, size: 18),
+                label: Text(vence == null ? 'Vencimiento del aceite' : 'Vence ${dia(diaApi(vence!))}'),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text('El tanque vence con lo más antiguo.', style: TextStyle(fontSize: 12, color: Marca.tintaSuave)),
+              ),
+              const SizedBox(height: 12),
+              TextField(controller: obs, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Registrar carga')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final n = _decimal(cantidad.text);
+    if (n == null || n <= 0) return avisar(context, 'Indique los litros cargados', error: true);
+    if (n > libre) return avisar(context, 'Solo hay espacio para ${_num(libre)} L', error: true);
+    await _hacer(
+      () => apiDe(context).post('$_ruta/carga', {
+        'litros': n,
+        if (vence != null) 'fechaVencimiento': diaApi(vence!),
+        if (obs.text.trim().isNotEmpty) 'observacion': obs.text.trim(),
+      }),
+      'Carga registrada',
+    );
+  }
+
+  Future<void> _darDeBaja(Map<String, dynamic> d) async {
+    final saldo = aNum(d['saldoLitros']);
+    if (saldo > 0) {
+      return avisar(context, 'Todavía tiene ${litros(saldo)}: si se descartan, primero ajuste el saldo a 0.', error: true);
+    }
+    if (!await confirmar(context, 'Dar de baja ${_nombre(d)}', 'Deja de aparecer en producción.', si: 'Dar de baja')) return;
+    if (!mounted) return;
+    await _hacer(() => apiDe(context).patch(_ruta, {'activo': false}), 'Dado de baja');
+  }
+
+  Widget _contenido(BuildContext context, Map<String, dynamic> d) {
+    final gestiona = usuarioDe(context).puede('granel.gestionar');
+    final activo = d['estado'] != 'INACTIVO';
+    final saldo = aNum(d['saldoLitros']);
+    final capacidad = aNum(d['capacidadLitros']);
+    final dias = d['diasParaVencer'];
+    final movimientos = (d['movimientos'] as List? ?? const []).cast<Map<String, dynamic>>().reversed.toList();
+    final usos = (d['usos'] as List? ?? const []).cast<Map<String, dynamic>>();
+    final boton = OutlinedButton.styleFrom(visualDensity: VisualDensity.compact);
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
+      Bloque(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text('${litros(saldo)} de ${_num(capacidad)} L',
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Marca.verde)),
+            ),
+            if (d['tipo'] == 'TANQUE') ...[const Etiqueta('Tanque', color: Marca.verde), const SizedBox(width: 6)],
+            Etiqueta(_estados[d['estado']] ?? '${d['estado']}', color: Etiqueta.deEstado('${d['estado']}')),
+          ]),
+          if ('${d['vista']?['texto'] ?? ''}'.isNotEmpty)
+            Text('${d['vista']['texto']}', style: const TextStyle(color: Marca.tintaSuave)),
+          const SizedBox(height: 8),
+          _BarraSaldo(saldo: saldo, capacidad: capacidad, vencido: d['vencido'] == true),
+        ]),
+      ),
+      if (d['vencido'] == true && saldo > 0)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Bloque(
+            padding: EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Row(children: [
+              Icon(Icons.warning_amber_rounded, color: Marca.tomate),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text('Vencido: no se sugiere para producción. Ajuste su saldo a 0 si se descarta.',
+                    style: TextStyle(color: Marca.tomate, fontWeight: FontWeight.w600)),
+              ),
+            ]),
+          ),
+        ),
+      if (gestiona)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            if (activo) ...[
+              OutlinedButton.icon(style: boton, onPressed: () => _editar(d), icon: const Icon(Icons.edit_outlined, size: 18), label: const Text('Editar')),
+              OutlinedButton.icon(style: boton, onPressed: () => _ajustar(d), icon: const Icon(Icons.straighten, size: 18), label: const Text('Ajustar saldo')),
+              if (d['tipo'] == 'TANQUE')
+                OutlinedButton.icon(
+                  style: boton,
+                  onPressed: () => _cargar(d),
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('Cargar tanque'),
+                ),
+              OutlinedButton.icon(
+                style: boton.copyWith(foregroundColor: const WidgetStatePropertyAll(Marca.tomate)),
+                onPressed: () => _darDeBaja(d),
+                icon: const Icon(Icons.block, size: 18),
+                label: const Text('Dar de baja'),
+              ),
+            ] else
+              OutlinedButton.icon(
+                style: boton,
+                onPressed: () => _hacer(() => apiDe(context).patch(_ruta, {'activo': true}), 'Reactivado'),
+                icon: const Icon(Icons.restore, size: 18),
+                label: const Text('Reactivar'),
+              ),
+          ]),
+        ),
+      const SizedBox(height: 12),
+      Bloque(
+        child: Column(children: [
+          Dato('Insumo', '${d['insumo']?['nombre'] ?? '—'}'),
+          Dato('Proveedor', '${d['proveedor'] ?? ''}'.isEmpty ? '—' : '${d['proveedor']}'),
+          Dato(
+            'Vence',
+            d['fechaVencimiento'] == null
+                ? '—'
+                : '${dia(d['fechaVencimiento'])}'
+                    '${d['vencido'] == true ? ' · vencido' : dias != null ? ' · en ${_plural(aInt(dias), 'día', 'días')}' : ''}',
+            color: d['vencido'] == true ? Marca.tomate : (dias != null && aInt(dias) <= 30 ? Marca.ambar : null),
+          ),
+          Dato('Recibido', d['fechaRecepcion'] == null ? '—' : dia(d['fechaRecepcion'])),
+          Dato('Recibido por', '${d['recibidoPor']?['nombre'] ?? '—'}'),
+          Dato('Registrado por', '${d['registradoPor']?['nombre'] ?? '—'}'),
+        ]),
+      ),
+      const Titulo('Movimientos'),
+      if (movimientos.isEmpty) const Text('Sin movimientos.', style: TextStyle(color: Marca.tintaSuave)),
+      for (final m in movimientos)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Bloque(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${_tipoMovimiento[m['tipo']] ?? m['tipo']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    [
+                      fechaHora(m['fecha']),
+                      if (m['usuario']?['nombre'] != null) m['usuario']['nombre'],
+                      if (m['produccion']?['lote']?['codigo'] != null)
+                        'Lote ${m['produccion']['lote']['codigo']}'
+                      else if ('${m['observacion'] ?? ''}'.isNotEmpty)
+                        m['observacion'],
+                    ].join(' · '),
+                    style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
+                  ),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Text(
+                  '${aNum(m['litros']) > 0 ? '+' : ''}${_num(aNum(m['litros']))} L',
+                  style: TextStyle(fontWeight: FontWeight.w800, color: aNum(m['litros']) < 0 ? Marca.tomate : Marca.verdeVivo),
+                ),
+                Text('saldo ${_num(aNum(m['saldo']))} L', style: const TextStyle(color: Marca.tintaSuave, fontSize: 12)),
+              ]),
+            ]),
+          ),
+        ),
+      const Titulo('Producciones que lo usaron'),
+      if (usos.isEmpty) const Text('Todavía no se usó en producción.', style: TextStyle(color: Marca.tintaSuave)),
+      for (final x in usos)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Bloque(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${x['produccion']?['producto']?['nombre'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    'Lote ${x['produccion']?['lote']?['codigo'] ?? '—'}'
+                    '${x['produccion']?['fecha'] != null ? ' · ${dia(x['produccion']['fecha'])}' : ''}',
+                    style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
+                  ),
+                ]),
+              ),
+              if (x['produccion']?['estado'] == 'ANULADA') ...[const Etiqueta('Anulada', color: Marca.tomate), const SizedBox(width: 8)],
+              Text(litros(x['litros']), style: const TextStyle(fontWeight: FontWeight.w700)),
+            ]),
+          ),
+        ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (hecho, _) {
+        if (!hecho) Navigator.pop(context, _cambio);
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(_titulo ?? 'Turril o tanque')),
+        body: VistaAsync<Map<String, dynamic>>(
+          key: _vista,
+          cargar: () async {
+            final d = ((await apiDe(context).get(_ruta)) as Map).cast<String, dynamic>();
+            if (mounted) setState(() => _titulo = _nombre(d));
+            return d;
+          },
+          builder: (context, d, _) => _contenido(context, d),
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Alta de tanque o turril con saldo inicial ───
+
+class NuevoDeposito extends StatefulWidget {
+  const NuevoDeposito({super.key});
+
+  @override
+  State<NuevoDeposito> createState() => _NuevoDepositoState();
+}
+
+class _NuevoDepositoState extends State<NuevoDeposito> {
+  final _numero = TextEditingController();
+  final _proveedor = TextEditingController();
+  final _capacidad = TextEditingController();
+  final _saldo = TextEditingController(text: '0');
+  String _tipo = 'TANQUE';
+  DateTime? _vence;
+  double? _litrosPorTurril;
+
+  @override
+  void initState() {
+    super.initState();
+    apiDe(context).get('/granel/resumen').then((r) {
+      if (mounted) setState(() => _litrosPorTurril = aNum((r as Map)['litrosPorTurril']));
+    }).catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_numero, _proveedor, _capacidad, _saldo]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _guardar() async {
+    final vacio = _capacidad.text.trim().isEmpty;
+    final capacidad = vacio ? null : _decimal(_capacidad.text);
+    final saldo = _saldo.text.trim().isEmpty ? 0.0 : _decimal(_saldo.text);
+    if (_numero.text.trim().isEmpty) return avisar(context, 'Indique el número o código', error: true);
+    if (!vacio && (capacidad == null || capacidad <= 0)) return avisar(context, 'La capacidad debe ser mayor a 0', error: true);
+    if (_tipo == 'TANQUE' && capacidad == null) return avisar(context, 'Indique la capacidad real del tanque', error: true);
+    if (saldo == null || saldo < 0) return avisar(context, 'El saldo actual no es válido', error: true);
+    final limite = capacidad ?? _litrosPorTurril;
+    if (limite != null && saldo > limite) return avisar(context, 'El saldo supera la capacidad (${_num(limite)} L)', error: true);
+    if (_tipo == 'TURRIL' && saldo > 0 && _vence == null) {
+      return avisar(context, 'Indique la fecha de vencimiento del turril', error: true);
+    }
+    final r = await ejecutar(
+      context,
+      () => apiDe(context).post('/granel', {
+        'tipo': _tipo,
+        'numero': _numero.text.trim(),
+        'proveedor': _proveedor.text.trim(),
+        'saldoInicialLitros': saldo,
+        'capacidadLitros': ?capacidad,
+        if (_vence != null) 'fechaVencimiento': diaApi(_vence!),
+      }),
+      exito: _tipo == 'TANQUE' ? 'Tanque registrado' : 'Turril registrado',
+    );
+    if (r != null && mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tanque = _tipo == 'TANQUE';
+    return Scaffold(
+      appBar: AppBar(title: const Text('Tanque o saldo inicial')),
+      body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
+        const Text(
+          'Para la puesta en marcha (turriles que ya estaban en planta) o para registrar un tanque. '
+          'Las compras nuevas se registran como recepción.',
+          style: TextStyle(color: Marca.tintaSuave),
+        ),
+        const SizedBox(height: 12),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'TANQUE', label: Text('Tanque'), icon: Icon(Icons.propane_tank_outlined)),
+            ButtonSegment(value: 'TURRIL', label: Text('Turril'), icon: Icon(Icons.oil_barrel_outlined)),
+          ],
+          selected: {_tipo},
+          onSelectionChanged: (s) => setState(() => _tipo = s.first),
+        ),
+        const SizedBox(height: 12),
+        TextField(controller: _numero, decoration: const InputDecoration(labelText: 'Número / código *')),
+        const SizedBox(height: 12),
+        TextField(controller: _proveedor, decoration: const InputDecoration(labelText: 'Proveedor')),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _capacidad,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: _decimales,
+          decoration: InputDecoration(
+            labelText: tanque ? 'Capacidad *' : 'Capacidad',
+            suffixText: 'L',
+            helperText: tanque
+                ? 'Indique la capacidad real del tanque.'
+                : _litrosPorTurril != null
+                    ? 'Vacío = ${_num(_litrosPorTurril!)} L'
+                    : null,
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _saldo,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: _decimales,
+          decoration: const InputDecoration(labelText: 'Saldo actual', suffixText: 'L'),
+        ),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final d = await _elegirDia(context, _vence);
+                if (d != null) setState(() => _vence = d);
+              },
+              icon: const Icon(Icons.event_busy_outlined),
+              label: Text(_vence == null ? 'Vencimiento${tanque ? ' (opcional)' : ''}' : 'Vence ${dia(diaApi(_vence!))}'),
+            ),
+          ),
+          if (_vence != null)
+            IconButton(tooltip: 'Quitar vencimiento', onPressed: () => setState(() => _vence = null), icon: const Icon(Icons.close)),
+        ]),
+        if (!tanque)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text('Obligatorio si el turril tiene aceite.', style: TextStyle(fontSize: 12, color: Marca.tintaSuave)),
+          ),
+      ]),
+      bottomNavigationBar: BarraAccion(texto: tanque ? 'Registrar tanque' : 'Registrar turril', icono: Icons.check, onPressed: _guardar),
     );
   }
 }
@@ -235,15 +898,22 @@ class _TarjetaDeposito extends StatelessWidget {
 // ─── Recepción de turriles ───
 
 class _FilaTurril {
-  _FilaTurril({this.vence, String litros = ''}) : litros = TextEditingController(text: litros);
+  _FilaTurril({this.vence, String numero = '', String litros = '', String capacidad = ''})
+      : numero = TextEditingController(text: numero),
+        litros = TextEditingController(text: litros),
+        capacidad = TextEditingController(text: capacidad);
 
-  final numero = TextEditingController();
+  final TextEditingController numero;
   final TextEditingController litros;
+
+  /// Vacío = la capacidad configurada por turril.
+  final TextEditingController capacidad;
   DateTime? vence;
 
   void dispose() {
     numero.dispose();
     litros.dispose();
+    capacidad.dispose();
   }
 }
 
@@ -259,23 +929,42 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   final _obs = TextEditingController();
   final _propios = TextEditingController();
   final _devueltos = TextEditingController();
+  // Carga rápida
+  final _cantidad = TextEditingController(text: '1');
+  final _primerNumero = TextEditingController();
+  final _litrosComun = TextEditingController();
+  final _capacidadComun = TextEditingController();
+  DateTime? _venceComun;
+
   final _filas = [_FilaTurril()];
   DateTime _fecha = DateTime.now();
   bool _guardando = false;
   Map<String, dynamic>? _prestamos;
+  double? _litrosPorTurril;
+  List<Map<String, dynamic>> _usuarios = const [];
+  String? _recibidoPor;
 
   @override
   void initState() {
     super.initState();
+    final api = apiDe(context);
     // Cuánto le debemos a cada proveedor, para mostrar cómo queda la cuenta
-    apiDe(context).get('/granel/prestamos').then((r) {
+    api.get('/granel/prestamos').then((r) {
       if (mounted) setState(() => _prestamos = (r as Map).cast<String, dynamic>());
     }).catchError((_) {});
+    api.get('/granel/resumen').then((r) {
+      if (mounted) setState(() => _litrosPorTurril = aNum((r as Map)['litrosPorTurril']));
+    }).catchError((_) {});
+    if (usuarioDe(context).puede('operaciones.a_nombre_de')) {
+      api.get('/usuarios/opciones', {'rol': 'ALMACENERO,ADMINISTRADOR'}).then((r) {
+        if (mounted) setState(() => _usuarios = (r as List).cast<Map<String, dynamic>>());
+      }).catchError((_) {});
+    }
   }
 
   @override
   void dispose() {
-    for (final c in [_proveedor, _obs, _propios, _devueltos]) {
+    for (final c in [_proveedor, _obs, _propios, _devueltos, _cantidad, _primerNumero, _litrosComun, _capacidadComun]) {
       c.dispose();
     }
     for (final f in _filas) {
@@ -284,39 +973,99 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
     super.dispose();
   }
 
-  Future<DateTime?> _elegirDia(DateTime? inicial, {bool futuro = true}) => showDatePicker(
-        context: context,
-        initialDate: inicial ?? DateTime.now(),
-        firstDate: DateTime(2020),
-        lastDate: futuro ? DateTime(DateTime.now().year + 10) : DateTime.now(),
-      );
+  /// Cambia las filas y libera los controladores quitados cuando ya no se muestran.
+  void _cambiarFilas(void Function() cambio, List<_FilaTurril> quitadas) {
+    setState(cambio);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final f in quitadas) {
+        f.dispose();
+      }
+    });
+  }
+
+  /// Genera N filas numeradas (p. ej. T-101, T-102…) con el mismo vencimiento, litros y capacidad.
+  void _generar() {
+    final n = int.tryParse(_cantidad.text) ?? 0;
+    if (n < 1 || n > 200) return avisar(context, 'La cantidad debe estar entre 1 y 200', error: true);
+    final texto = _primerNumero.text.trim();
+    if (texto.isEmpty) return avisar(context, 'Indique el primer número (p. ej. T-101)', error: true);
+    final m = RegExp(r'^(.*?)(\d+)$').firstMatch(texto);
+    final base = m?.group(1) ?? '$texto-';
+    final inicio = m != null ? int.parse(m.group(2)!) : 1;
+    final ancho = m?.group(2)!.length ?? 0;
+    final litrosTxt = _litrosComun.text.trim();
+    final capacidadTxt = _capacidadComun.text.trim();
+    final nuevas = [
+      for (var i = 0; i < n; i++)
+        _FilaTurril(
+          numero: '$base${'${inicio + i}'.padLeft(ancho, '0')}',
+          vence: _venceComun,
+          litros: litrosTxt,
+          capacidad: capacidadTxt,
+        ),
+    ];
+    final viejas = List.of(_filas);
+    _cambiarFilas(() {
+      _filas
+        ..clear()
+        ..addAll(nuevas);
+    }, viejas);
+    FocusScope.of(context).unfocus();
+  }
+
+  void _quitar(_FilaTurril f) {
+    _cambiarFilas(() {
+      _filas.remove(f);
+      if (_filas.isEmpty) _filas.add(_FilaTurril());
+    }, [f]);
+  }
 
   int? get _nPropios => int.tryParse(_propios.text);
   int get _nDevueltos => int.tryParse(_devueltos.text) ?? 0;
   int get _debemosAntes => _debemosA(_prestamos, _proveedor.text);
 
   Future<void> _guardar() async {
+    if (_proveedor.text.trim().isEmpty) return avisar(context, 'Indique el proveedor', error: true);
+    final numeros = <String>{};
     for (final (i, f) in _filas.indexed) {
-      if (f.numero.text.trim().isEmpty || f.vence == null) {
+      final numero = f.numero.text.trim();
+      if (numero.isEmpty || f.vence == null) {
         return avisar(context, 'Turril ${i + 1}: falta el número o la fecha de vencimiento', error: true);
+      }
+      if (!numeros.add(numero.toUpperCase())) return avisar(context, 'El número $numero está repetido', error: true);
+      final l = _decimal(f.litros.text);
+      if (f.litros.text.trim().isNotEmpty && (l == null || l <= 0)) {
+        return avisar(context, 'Turril $numero: los litros deben ser mayores a 0', error: true);
+      }
+      final c = _decimal(f.capacidad.text);
+      if (f.capacidad.text.trim().isNotEmpty && (c == null || c <= 0)) {
+        return avisar(context, 'Turril $numero: la capacidad debe ser mayor a 0', error: true);
+      }
+      final cap = c ?? _litrosPorTurril;
+      if (l != null && cap != null && l > cap) {
+        return avisar(
+          context,
+          'Turril $numero: no puede tener más de ${_num(cap)} L. Si el turril es más grande, indique su capacidad.',
+          error: true,
+        );
       }
     }
     final propios = _nPropios;
-    if (_proveedor.text.trim().isEmpty) return avisar(context, 'Indique el proveedor', error: true);
     if (propios == null) return avisar(context, 'Indique cuántos de estos turriles son nuestros', error: true);
     if (propios > _filas.length) {
-      return avisar(context, 'Los turriles nuestros no pueden ser más que los recibidos (${_filas.length})', error: true);
+      return avisar(context, 'Los propios no pueden ser más que los ${_filas.length} turriles recibidos', error: true);
     }
     final puedeLlevar = _debemosAntes + _filas.length - propios;
     if (_nDevueltos > puedeLlevar) {
-      return avisar(context, 'Solo le deberíamos $puedeLlevar turriles; no puede llevarse $_nDevueltos', error: true);
+      return avisar(context, 'Solo le debemos $puedeLlevar turriles; no puede llevarse $_nDevueltos', error: true);
     }
     final turriles = [
       for (final f in _filas)
         {
           'numero': f.numero.text.trim(),
           'fechaVencimiento': diaApi(f.vence!),
-          if ((double.tryParse(f.litros.text.replaceAll(',', '.')) ?? 0) > 0) 'litros': double.parse(f.litros.text.replaceAll(',', '.')),
+          'litros': ?_decimal(f.litros.text),
+          'capacidadLitros': ?_decimal(f.capacidad.text),
         },
     ];
     setState(() => _guardando = true);
@@ -324,13 +1073,14 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
       context,
       () => apiDe(context).post('/granel/recepciones', {
         'proveedor': _proveedor.text.trim(),
-        'fechaRecepcion': diaApi(_fecha),
+        'fechaRecepcion': _fechaApi(_fecha),
         if (_obs.text.trim().isNotEmpty) 'observacion': _obs.text.trim(),
+        'recibidoPorId': ?_recibidoPor,
         'propios': propios,
         if (_nDevueltos > 0) 'devueltos': _nDevueltos,
         'turriles': turriles,
       }),
-      exito: '${turriles.length} turriles recibidos',
+      exito: 'Recepción registrada',
     );
     if (!mounted) return;
     setState(() => _guardando = false);
@@ -338,52 +1088,133 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   }
 
   Widget _cuenta() {
+    if (_proveedor.text.trim().isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text('Indique el proveedor para llevar la cuenta de sus turriles.',
+            style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
+      );
+    }
     final propios = _nPropios;
-    if (_proveedor.text.trim().isEmpty || propios == null || propios > _filas.length) return const SizedBox.shrink();
+    if (propios == null) return const SizedBox.shrink();
     final prestados = _filas.length - propios;
     final despues = _debemosAntes + prestados - _nDevueltos;
+    final texto = prestados < 0
+        ? 'Los propios no pueden ser más que los ${_filas.length} turriles recibidos.'
+        : despues < 0
+            ? 'Solo le debemos ${_debemosAntes + prestados} turriles; no puede llevarse $_nDevueltos.'
+            : 'Nos presta $prestados · le debíamos $_debemosAntes · le deberemos $despues turriles.';
+    final error = prestados < 0 || despues < 0;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Text(
-        'Nos presta $prestados · le debíamos $_debemosAntes · le deberemos ${despues < 0 ? 0 : despues} turriles',
-        style: TextStyle(fontWeight: FontWeight.w600, color: despues < 0 ? Marca.tomate : Marca.verdeVivo),
-      ),
+      child: Text(texto, style: TextStyle(fontWeight: FontWeight.w600, color: error ? Marca.tomate : Marca.verdeVivo)),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final conocidos = [
-      for (final p in (_prestamos?['proveedores'] as List? ?? const [])) '${p['proveedor']}',
-    ];
+    final conocidos = _proveedoresDe(_prestamos);
     return Scaffold(
-      appBar: AppBar(title: const Text('Recibir turriles')),
+      appBar: AppBar(title: const Text('Recepción de turriles')),
       body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
         TextField(
           controller: _proveedor,
           onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(labelText: 'Proveedor *'),
         ),
-        if (conocidos.isNotEmpty && _proveedor.text.trim().isEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Wrap(spacing: 6, runSpacing: 4, children: [
-              for (final p in conocidos)
-                ActionChip(label: Text(p), onPressed: () => setState(() => _proveedor.text = p)),
-            ]),
-          ),
+        if (_proveedor.text.trim().isEmpty)
+          _SugerenciasProveedor(proveedores: conocidos, elegir: (p) => setState(() => _proveedor.text = p)),
         const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: () async {
-            final d = await _elegirDia(_fecha, futuro: false);
+            final d = await _elegirDia(context, _fecha, futuro: false);
             if (d != null) setState(() => _fecha = d);
           },
           icon: const Icon(Icons.event),
           label: Text('Recibido el ${dia(diaApi(_fecha))}'),
         ),
+        if (_usuarios.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String?>(
+            initialValue: _recibidoPor,
+            decoration: const InputDecoration(labelText: 'Recibido por'),
+            items: [
+              const DropdownMenuItem(value: null, child: Text('Yo mismo')),
+              for (final x in _usuarios)
+                if ('${x['id']}' != usuarioDe(context).id) DropdownMenuItem(value: '${x['id']}', child: Text('${x['nombre']}')),
+            ],
+            onChanged: (v) => setState(() => _recibidoPor = v),
+          ),
+        ],
+        const Titulo('Carga rápida'),
+        Bloque(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('Genera varios turriles numerados con el mismo vencimiento, litros y capacidad.',
+                style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
+            const SizedBox(height: 10),
+            Row(children: [
+              SizedBox(
+                width: 96,
+                child: TextField(
+                  controller: _cantidad,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: _soloDigitos,
+                  decoration: const InputDecoration(labelText: 'Cantidad', isDense: true),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _primerNumero,
+                  decoration: const InputDecoration(labelText: 'Primer número', hintText: 'T-101', isDense: true),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final d = await _elegirDia(context, _venceComun);
+                    if (d != null) setState(() => _venceComun = d);
+                  },
+                  icon: const Icon(Icons.event_busy_outlined, size: 18),
+                  label: Text(_venceComun == null ? 'Vencimiento' : 'Vence ${dia(diaApi(_venceComun!))}'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 110,
+                child: TextField(
+                  controller: _litrosComun,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: _decimales,
+                  decoration: const InputDecoration(labelText: 'Litros c/u', hintText: 'Lleno', suffixText: 'L', isDense: true),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _capacidadComun,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: _decimales,
+              decoration: InputDecoration(
+                labelText: 'Capacidad c/u',
+                hintText: _litrosPorTurril != null ? _num(_litrosPorTurril!) : null,
+                helperText: 'Solo si el turril es de otro tamaño (p. ej. 250 L)',
+                suffixText: 'L',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(onPressed: _generar, icon: const Icon(Icons.playlist_add), label: const Text('Generar filas')),
+          ]),
+        ),
         Titulo('Turriles (${_filas.length})'),
         for (final (i, f) in _filas.indexed)
           Padding(
+            key: ObjectKey(f),
             padding: const EdgeInsets.only(bottom: 8),
             child: Bloque(
               padding: const EdgeInsets.fromLTRB(12, 8, 8, 12),
@@ -401,37 +1232,63 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
                     child: TextField(
                       controller: f.litros,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
-                      decoration: const InputDecoration(labelText: 'Litros', hintText: 'lleno', suffixText: 'L', isDense: true),
+                      inputFormatters: _decimales,
+                      decoration: const InputDecoration(labelText: 'Litros', hintText: 'Lleno', suffixText: 'L', isDense: true),
                     ),
                   ),
-                  if (_filas.length > 1)
-                    IconButton(
-                      tooltip: 'Quitar',
-                      onPressed: () => setState(() => _filas.removeAt(i).dispose()),
-                      icon: const Icon(Icons.close),
-                    ),
+                  IconButton(tooltip: 'Quitar', onPressed: () => _quitar(f), icon: const Icon(Icons.delete_outline)),
                 ]),
                 const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final d = await _elegirDia(f.vence);
-                    if (d != null) setState(() => f.vence = d);
-                  },
-                  icon: const Icon(Icons.event_busy_outlined, size: 18),
-                  label: Text(f.vence == null ? 'Vencimiento *' : 'Vence ${dia(diaApi(f.vence!))}'),
-                ),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final d = await _elegirDia(context, f.vence);
+                        if (d != null) setState(() => f.vence = d);
+                      },
+                      icon: const Icon(Icons.event_busy_outlined, size: 18),
+                      label: Text(f.vence == null ? 'Vencimiento *' : 'Vence ${dia(diaApi(f.vence!))}'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 112,
+                    child: TextField(
+                      controller: f.capacidad,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: _decimales,
+                      decoration: InputDecoration(
+                        labelText: 'Capacidad',
+                        hintText: _litrosPorTurril != null ? _num(_litrosPorTurril!) : null,
+                        suffixText: 'L',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 40),
+                ]),
               ]),
             ),
           ),
         if (_filas.length < 200)
           OutlinedButton.icon(
-            onPressed: () => setState(() => _filas.add(_FilaTurril(vence: _filas.last.vence, litros: _filas.last.litros.text))),
+            onPressed: () => setState(() => _filas.add(_FilaTurril(
+                  vence: _filas.last.vence,
+                  litros: _filas.last.litros.text,
+                  capacidad: _filas.last.capacidad.text,
+                ))),
             icon: const Icon(Icons.add),
             label: const Text('Agregar turril'),
           ),
-        const Text('Si deja los litros vacíos se toma el turril lleno.', style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
-        Titulo('Turriles nuestros y prestados'),
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            'Litros sin llenar = turril lleno. Capacidad sin llenar = '
+            '${_litrosPorTurril != null ? '${_num(_litrosPorTurril!)} L' : 'la configurada'}; indíquela si el turril es de otro tamaño.',
+            style: const TextStyle(fontSize: 12.5, color: Marca.tintaSuave),
+          ),
+        ),
+        const Titulo('Turriles propios y prestados'),
         Bloque(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -461,10 +1318,10 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
           ]),
         ),
         const SizedBox(height: 12),
-        TextField(controller: _obs, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
+        TextField(controller: _obs, maxLines: 2, minLines: 1, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
       ]),
       bottomNavigationBar: BarraAccion(
-        texto: _guardando ? 'Guardando…' : 'Registrar ${_filas.length} turril${_filas.length == 1 ? '' : 'es'}',
+        texto: _guardando ? 'Guardando…' : 'Registrar ${_plural(_filas.length, 'turril', 'turriles')}',
         icono: Icons.check,
         onPressed: _guardando ? null : _guardar,
       ),
@@ -472,202 +1329,290 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   }
 }
 
-class _Recepciones extends StatelessWidget {
-  const _Recepciones();
+// ─── Recepciones ───
+
+class _Recepciones extends StatefulWidget {
+  const _Recepciones({required this.version});
+
+  final int version;
+
+  @override
+  State<_Recepciones> createState() => _RecepcionesState();
+}
+
+class _RecepcionesState extends State<_Recepciones> {
+  final _vista = GlobalKey<VistaAsyncState<List<Map<String, dynamic>>>>();
+
+  @override
+  void didUpdateWidget(_Recepciones anterior) {
+    super.didUpdateWidget(anterior);
+    if (anterior.version != widget.version) _vista.currentState?.recargar();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Recepciones')),
-      body: VistaAsync<List<Map<String, dynamic>>>(
-        cargar: () async => ((await apiDe(context).get('/granel/recepciones')) as List).cast<Map<String, dynamic>>(),
-        builder: (context, lista, _) => lista.isEmpty
-            ? const Mensaje(icono: Icons.history, texto: 'Aún no hay recepciones.')
-            : ListView(padding: const EdgeInsets.all(12), children: [
-                for (final r in lista)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Bloque(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                        Row(children: [
-                          Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text('${'${r['proveedor'] ?? ''}'.isEmpty ? 'Sin proveedor' : r['proveedor']}',
-                                  style: const TextStyle(fontWeight: FontWeight.w700)),
-                              Text('${dia(r['fecha'])}${r['recibidoPor'] != null ? ' · ${r['recibidoPor']}' : ''}',
-                                  style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
-                            ]),
-                          ),
-                          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                            Text('${r['turriles']} turriles', style: const TextStyle(fontWeight: FontWeight.w700)),
-                            Text('${r['vista']?['texto'] ?? ''}', style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
+    return VistaAsync<List<Map<String, dynamic>>>(
+      key: _vista,
+      cargar: () async => ((await apiDe(context).get('/granel/recepciones')) as List).cast<Map<String, dynamic>>(),
+      builder: (context, lista, _) => lista.isEmpty
+          ? ListView(children: const [
+              SizedBox(height: 80),
+              Mensaje(icono: Icons.history, texto: 'Aún no hay recepciones.'),
+            ])
+          : ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 88), children: [
+              for (final r in lista)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Bloque(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Row(children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${r['proveedor'] ?? ''}'.isEmpty ? 'Sin proveedor' : '${r['proveedor']}',
+                                style: const TextStyle(fontWeight: FontWeight.w700)),
+                            Text('${dia(r['fecha'])}${r['recibidoPor'] != null ? ' · ${r['recibidoPor']}' : ''}',
+                                style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
                           ]),
+                        ),
+                        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          Text(_plural(aInt(r['turriles']), 'turril', 'turriles'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                          Text('${r['vista']?['texto'] ?? ''}', style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
                         ]),
-                        if (_detallePrestamo(r) case final texto?)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(texto, style: const TextStyle(color: Marca.verdeVivo, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                          ),
                       ]),
-                    ),
+                      if (r['prestados'] != null || aInt(r['devueltos']) > 0) ...[
+                        const SizedBox(height: 6),
+                        Wrap(spacing: 6, runSpacing: 6, children: [
+                          if (r['prestados'] != null) ...[
+                            Etiqueta('Propios ${aInt(r['turriles']) - aInt(r['prestados'])}', color: Marca.verde),
+                            Etiqueta('Prestados ${aInt(r['prestados'])}', color: Marca.ambar),
+                          ],
+                          if (aInt(r['devueltos']) > 0) Etiqueta('Vacíos devueltos ${aInt(r['devueltos'])}', color: Marca.verdeVivo),
+                        ]),
+                      ],
+                    ]),
                   ),
-              ]),
-      ),
+                ),
+            ]),
     );
-  }
-
-  /// "Nuestros 4 · prestados 12 · devolvimos 3 vacíos", o null si no se indicó.
-  static String? _detallePrestamo(Map<String, dynamic> r) {
-    final prestados = r['prestados'];
-    final devueltos = aInt(r['devueltos']);
-    if (prestados == null && devueltos == 0) return null;
-    return [
-      if (prestados != null) 'Nuestros ${aInt(r['turriles']) - aInt(prestados)} · prestados ${aInt(prestados)}',
-      if (devueltos > 0) 'devolvimos $devueltos vacíos',
-    ].join(' · ');
   }
 }
 
 // ─── Turriles prestados por el proveedor ───
 
-class PantallaPrestados extends StatefulWidget {
-  const PantallaPrestados({super.key});
+class _Prestados extends StatefulWidget {
+  const _Prestados({required this.version, required this.alCambiar});
+
+  final int version;
+  final VoidCallback alCambiar;
 
   @override
-  State<PantallaPrestados> createState() => _PantallaPrestadosState();
+  State<_Prestados> createState() => _PrestadosState();
 }
 
-class _PantallaPrestadosState extends State<PantallaPrestados> {
+class _PrestadosState extends State<_Prestados> {
   final _vista = GlobalKey<VistaAsyncState<Map<String, dynamic>>>();
-  bool _cambio = false;
 
-  /// Devolución de vacíos fuera de una entrega de aceite.
-  Future<void> _devolver(Map<String, dynamic> p) async {
-    final debemos = aInt(p['debemos']);
+  @override
+  void didUpdateWidget(_Prestados anterior) {
+    super.didUpdateWidget(anterior);
+    if (anterior.version != widget.version) _vista.currentState?.recargar();
+  }
+
+  /// Devolución de vacíos fuera de una entrega, o saldo inicial / ajuste por conteo.
+  Future<void> _movimiento(Map<String, dynamic> datos, {required bool devolucion, String proveedor = ''}) async {
+    final prov = TextEditingController(text: proveedor);
     final cantidad = TextEditingController();
     final obs = TextEditingController();
+    final fijo = proveedor.isNotEmpty;
+    final conocidos = _proveedoresDe(datos);
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: Text('Devolver vacíos a ${p['proveedor']}'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('Le debemos $debemos turril${debemos == 1 ? '' : 'es'}.', style: const TextStyle(color: Marca.tintaSuave)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: cantidad,
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            inputFormatters: _soloDigitos,
-            decoration: const InputDecoration(labelText: 'Turriles vacíos que se lleva *'),
-          ),
-          const SizedBox(height: 12),
-          TextField(controller: obs, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Registrar')),
-        ],
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) {
+          final nombre = prov.text.trim();
+          final actual = _debemosA(datos, nombre);
+          final n = int.tryParse(cantidad.text);
+          final valido = nombre.isNotEmpty &&
+              n != null &&
+              (devolucion ? n >= 1 && n <= actual : n != actual && obs.text.trim().length >= 3);
+          return AlertDialog(
+            title: Text(devolucion ? 'Devolver turriles vacíos' : 'Saldo inicial o ajuste'),
+            content: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                TextField(
+                  controller: prov,
+                  enabled: !fijo,
+                  onChanged: (_) => setD(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Proveedor *',
+                    helperText: nombre.isEmpty ? null : 'Hoy le debemos ${_plural(actual, 'turril', 'turriles')}',
+                  ),
+                ),
+                if (!fijo && nombre.isEmpty) _SugerenciasProveedor(proveedores: conocidos, elegir: (p) => setD(() => prov.text = p)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: cantidad,
+                  autofocus: fijo,
+                  onChanged: (_) => setD(() {}),
+                  keyboardType: TextInputType.number,
+                  inputFormatters: _soloDigitos,
+                  decoration: InputDecoration(
+                    labelText: devolucion ? 'Turriles vacíos que se lleva *' : 'Cuántos le debemos en realidad *',
+                    helperText: devolucion
+                        ? (n != null && n > actual ? 'Solo le debemos $actual' : null)
+                        : (n != null && nombre.isNotEmpty ? 'Diferencia: ${n - actual > 0 ? '+' : ''}${n - actual}' : null),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: obs,
+                  onChanged: (_) => setD(() {}),
+                  decoration: InputDecoration(
+                    labelText: devolucion ? 'Observación (opcional)' : 'Motivo *',
+                    hintText: devolucion ? null : 'Ej.: saldo al iniciar el sistema, conteo físico',
+                  ),
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+              FilledButton(onPressed: valido ? () => Navigator.pop(c, true) : null, child: const Text('Guardar')),
+            ],
+          );
+        },
       ),
     );
-    final n = int.tryParse(cantidad.text) ?? 0;
     if (ok != true || !mounted) return;
-    if (n < 1 || n > debemos) {
-      return avisar(context, n < 1 ? 'Indique cuántos turriles se lleva' : 'Solo le debemos $debemos turriles', error: true);
-    }
+    final n = int.parse(cantidad.text);
     final r = await ejecutar(
       context,
       () => apiDe(context).post('/granel/prestamos', {
-        'tipo': 'DEVOLUCION',
-        'proveedor': p['proveedor'],
-        'cantidad': n,
+        'tipo': devolucion ? 'DEVOLUCION' : 'AJUSTE',
+        'proveedor': prov.text.trim(),
+        if (devolucion) 'cantidad': n else 'debemosReal': n,
         if (obs.text.trim().isNotEmpty) 'observacion': obs.text.trim(),
       }),
-      exito: 'Devolución registrada',
+      exito: devolucion ? 'Devolución registrada' : 'Saldo actualizado',
     );
-    if (r != null) {
-      _cambio = true;
-      _vista.currentState?.recargar();
-    }
+    if (r != null) widget.alCambiar();
   }
 
   @override
   Widget build(BuildContext context) {
     final gestiona = usuarioDe(context).puede('granel.gestionar');
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (hecho, _) {
-        if (!hecho) Navigator.pop(context, _cambio);
-      },
-      child: Scaffold(
-        appBar: AppBar(title: const Text('Turriles prestados')),
-        body: VistaAsync<Map<String, dynamic>>(
-          key: _vista,
-          cargar: () async => ((await apiDe(context).get('/granel/prestamos')) as Map).cast<String, dynamic>(),
-          builder: (context, datos, _) {
-            final proveedores = (datos['proveedores'] as List).cast<Map<String, dynamic>>();
-            final movimientos = (datos['movimientos'] as List).cast<Map<String, dynamic>>();
-            if (proveedores.isEmpty) {
-              return const Mensaje(
-                icono: Icons.handshake_outlined,
-                texto: 'Aún no hay turriles prestados.\nSe registran al recibir turriles indicando cuántos son nuestros.',
-              );
-            }
-            return ListView(padding: const EdgeInsets.all(12), children: [
-              Bloque(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${aInt(datos['totalDebemos'])}', style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Marca.verde)),
-                  const Text('turriles que le debemos a proveedores', style: TextStyle(color: Marca.tintaSuave)),
+    return VistaAsync<Map<String, dynamic>>(
+      key: _vista,
+      cargar: () async => ((await apiDe(context).get('/granel/prestamos')) as Map).cast<String, dynamic>(),
+      builder: (context, datos, _) {
+        final proveedores = (datos['proveedores'] as List? ?? const []).cast<Map<String, dynamic>>();
+        final movimientos = (datos['movimientos'] as List? ?? const []).cast<Map<String, dynamic>>();
+        return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 88), children: [
+          Bloque(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${aInt(datos['totalDebemos'])}',
+                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Marca.verde)),
+              const Text('turriles que le debemos a proveedores', style: TextStyle(color: Marca.tintaSuave)),
+              const SizedBox(height: 6),
+              const Text(
+                'Turriles del proveedor que tenemos en planta. Los nuestros no se cuentan aquí: '
+                'se los damos vacíos y vuelven llenos.',
+                style: TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
+              ),
+            ]),
+          ),
+          Titulo(
+            'Por proveedor',
+            accion: gestiona
+                ? TextButton.icon(
+                    onPressed: () => _movimiento(datos, devolucion: false),
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: const Text('Saldo inicial / ajuste'),
+                  )
+                : null,
+          ),
+          if (proveedores.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('Aún no hay turriles prestados registrados.', style: TextStyle(color: Marca.tintaSuave)),
+            ),
+          for (final p in proveedores)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Bloque(
+                padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(children: [
+                    Expanded(child: Text('${p['proveedor']}', style: const TextStyle(fontWeight: FontWeight.w700))),
+                    Etiqueta(
+                      aInt(p['debemos']) == 0 ? 'Al día' : 'Le debemos ${aInt(p['debemos'])}',
+                      color: aInt(p['debemos']) == 0 ? Marca.tintaSuave : Marca.ambar,
+                    ),
+                  ]),
+                  if (gestiona)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+                        TextButton(
+                          onPressed: () => _movimiento(datos, devolucion: false, proveedor: '${p['proveedor']}'),
+                          child: const Text('Ajustar'),
+                        ),
+                        OutlinedButton(
+                          onPressed: aInt(p['debemos']) > 0
+                              ? () => _movimiento(datos, devolucion: true, proveedor: '${p['proveedor']}')
+                              : null,
+                          child: const Text('Devolver vacíos'),
+                        ),
+                      ]),
+                    ),
                 ]),
               ),
-              const Titulo('Por proveedor'),
-              for (final p in proveedores)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Bloque(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-                    child: Row(children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('${p['proveedor']}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                          Text(
-                            aInt(p['debemos']) == 0 ? 'Cuenta al día' : 'Le debemos ${p['debemos']}',
-                            style: TextStyle(color: aInt(p['debemos']) == 0 ? Marca.tintaSuave : Marca.verdeVivo, fontWeight: FontWeight.w600),
-                          ),
-                        ]),
-                      ),
-                      if (gestiona && aInt(p['debemos']) > 0)
-                        OutlinedButton(onPressed: () => _devolver(p), child: const Text('Devolver vacíos')),
-                    ]),
-                  ),
-                ),
-              const Titulo('Últimos movimientos'),
-              for (final m in movimientos.take(30))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Bloque(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                    child: Row(children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('${_tipoPrestamo[m['tipo']] ?? m['tipo']} · ${m['proveedor']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                          Text(
-                            [fechaHora(m['fecha']), m['usuario']?['nombre'], if ('${m['observacion'] ?? ''}'.isNotEmpty) m['observacion']].join(' · '),
-                            style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
-                          ),
-                        ]),
-                      ),
+            ),
+          const Titulo('Últimos movimientos'),
+          if (movimientos.isEmpty) const Text('Sin movimientos.', style: TextStyle(color: Marca.tintaSuave)),
+          for (final m in movimientos.take(50))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Bloque(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        Etiqueta(
+                          _tipoPrestamo[m['tipo']] ?? '${m['tipo']}',
+                          color: switch (m['tipo']) {
+                            'PRESTAMO' => Marca.ambar,
+                            'DEVOLUCION' => Marca.verdeVivo,
+                            _ => Marca.tintaSuave,
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text('${m['proveedor']}',
+                              style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
+                        ),
+                      ]),
+                      const SizedBox(height: 4),
                       Text(
-                        '${aInt(m['cantidad']) > 0 ? '+' : ''}${m['cantidad']}',
-                        style: TextStyle(fontWeight: FontWeight.w800, color: aInt(m['cantidad']) > 0 ? Marca.ambar : Marca.verdeVivo),
+                        [
+                          fechaHora(m['fecha']),
+                          if (m['usuario']?['nombre'] != null) m['usuario']['nombre'],
+                          if ('${m['observacion'] ?? ''}'.isNotEmpty) m['observacion'],
+                        ].join(' · '),
+                        style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5),
                       ),
                     ]),
                   ),
-                ),
-            ]);
-          },
-        ),
-      ),
+                  Text(
+                    '${aInt(m['cantidad']) > 0 ? '+' : ''}${m['cantidad']}',
+                    style: TextStyle(fontWeight: FontWeight.w800, color: aInt(m['cantidad']) > 0 ? Marca.ambar : Marca.verdeVivo),
+                  ),
+                ]),
+              ),
+            ),
+        ]);
+      },
     );
   }
 }

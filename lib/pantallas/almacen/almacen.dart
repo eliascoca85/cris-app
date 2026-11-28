@@ -37,7 +37,7 @@ class PestanaAlmacen extends StatelessWidget {
       if (u.puede('produccion.ver'))
         _Opcion(Icons.liquor_outlined, 'Botellas en proceso', 'Sobrantes sin empaquetar', () => ir(const PantallaProceso())),
       if (u.puede('granel.ver'))
-        _Opcion(Icons.propane_tank_outlined, 'Aceite a granel', 'Turriles, recepción y medición', () => ir(const PantallaGranel())),
+        _Opcion(Icons.propane_tank_outlined, 'Aceite a granel', 'Turriles, tanques y recepciones', () => ir(const PantallaGranel())),
       if (u.puede('insumos.ver'))
         _Opcion(Icons.category_outlined, 'Insumos', 'Botellas, tapas, etiquetas e ingresos', () => ir(const PantallaInsumos())),
       if (u.puede('jornadas.gestionar'))
