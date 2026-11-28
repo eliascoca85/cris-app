@@ -9,6 +9,8 @@ import '../../util/formato.dart';
 import '../../widgets/cantidades.dart';
 import '../../widgets/comunes.dart';
 import 'cobro.dart';
+import 'dictado_voz.dart';
+import 'nota_venta.dart';
 
 /// Lista de ventas (el vendedor ve solo las suyas) con filtro por día (hoy por defecto) y por estado.
 class PestanaVentas extends StatefulWidget {
@@ -81,10 +83,10 @@ class _PestanaVentasState extends State<PestanaVentas> {
     return Column(
       children: [
         SizedBox(
-          height: 56,
+          height: 72 + (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 42),
           child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             children: [
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -135,10 +137,11 @@ class _PestanaVentasState extends State<PestanaVentas> {
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-                  child: Text(
-                    'Total: ${bs(_totalMonto)}',
-                    style: const TextStyle(color: Marca.tintaSuave, fontWeight: FontWeight.w600),
+                  padding: const EdgeInsets.only(top: 4, bottom: 20),
+                  child: Indicador(
+                    etiqueta: 'Total de ventas',
+                    valor: bs(_totalMonto),
+                    icono: Icons.receipt_long_outlined,
                   ),
                 ),
                 for (final v in _ventas) TarjetaVenta(venta: v, conVendedor: true, onTap: () => _abrir(v)),
@@ -223,7 +226,9 @@ class _DatosVenta {
 
 /// Venta desde el vehículo: productos del stock de la jornada, cliente opcional, GPS y cobro inmediato opcional.
 class NuevaVenta extends StatefulWidget {
-  const NuevaVenta({super.key, required this.jornadaId});
+  const NuevaVenta({super.key, required this.jornadaId, this.abrirVozDirecto = false});
+
+  final bool abrirVozDirecto;
 
   final String jornadaId;
 
@@ -247,6 +252,9 @@ class _NuevaVentaState extends State<NuevaVenta> {
   @override
   void initState() {
     super.initState();
+    if (widget.abrirVozDirecto) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _dictarVoz());
+    }
     ubicacionActual().then((p) {
       if (mounted) {
         setState(() {
@@ -293,6 +301,49 @@ class _NuevaVentaState extends State<NuevaVenta> {
     setState(() => _cobro.monto.text = _total.toStringAsFixed(2));
   }
 
+  Future<void> _dictarVoz() async {
+    final res = await HojaDictadoVoz.mostrar(context, jornadaId: widget.jornadaId);
+    if (res == null || !mounted) return;
+
+    setState(() {
+      _cantidades.clear();
+      for (final item in res.items) {
+        if (item.paquetes > 0) {
+          _cantidades[item.productoId] = item.paquetes;
+        }
+      }
+      if (res.cliente != null) {
+        _cliente = res.cliente;
+        _nombre.clear();
+      } else if (res.clienteDicho != null && res.clienteDicho!.isNotEmpty) {
+        _cliente = null;
+        _nombre.text = res.clienteDicho!;
+      }
+      if (res.cobro.cobrar != null) {
+        _cobrar = res.cobro.cobrar!;
+      }
+      if (_cobrar) {
+        _cobro.metodo = res.cobro.metodo;
+        _cobro.monto.text = res.cobro.monto > 0
+            ? res.cobro.monto.toStringAsFixed(2)
+            : _total.toStringAsFixed(2);
+        if (res.cobro.titular != null && res.cobro.titular!.isNotEmpty) {
+          _cobro.titular.text = res.cobro.titular!;
+        }
+      } else {
+        _cobro.monto.text = _total.toStringAsFixed(2);
+      }
+      if (res.observacion != null && res.observacion!.isNotEmpty) {
+        _obs.text = res.observacion!;
+      }
+    });
+
+    if (mounted) {
+      avisar(context, 'Venta cargada por voz. Verifique y confirme.');
+    }
+  }
+
+
   Future<void> _guardar() async {
     final items = itemsDe(_cantidades);
     if (items.isEmpty) return avisar(context, 'Agregue al menos un producto', error: true);
@@ -326,12 +377,39 @@ class _NuevaVentaState extends State<NuevaVenta> {
   Widget build(BuildContext context) {
     final total = _total;
     return Scaffold(
-      appBar: AppBar(title: const Text('Nueva venta')),
+      appBar: AppBar(
+        title: const Text('Nueva venta'),
+        actions: [
+          IconButton(
+            onPressed: _dictarVoz,
+            icon: const Icon(Icons.mic, color: Marca.oro),
+            tooltip: 'Dictar venta con IA (Voz)',
+          ),
+        ],
+      ),
       body: VistaAsync<_DatosVenta>(
         cargar: _cargar,
         builder: (context, d, _) => ListView(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
           children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: FilledButton.tonalIcon(
+                onPressed: _dictarVoz,
+                icon: const Icon(Icons.auto_awesome, color: Marca.verde),
+                label: Text(
+                  _cantidades.isEmpty
+                      ? 'Dictar venta rápida con IA (Voz)'
+                      : 'Volver a dictar con IA',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  backgroundColor: Marca.verdeSuave,
+                  foregroundColor: Marca.verde,
+                ),
+              ),
+            ),
             CampoCliente(nombre: _nombre, cliente: _cliente, onElegido: (c) => setState(() => _cliente = c)),
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
@@ -461,7 +539,7 @@ class _CampoClienteState extends State<CampoCliente> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('${c['nombre']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                  if (c['direccion'] != null) Text('${c['direccion']}', style: const TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
+                  if (c['codigo'] != null || c['direccion'] != null) Text([if (c['codigo'] != null) '${c['codigo']}', if (c['direccion'] != null) '${c['direccion']}'].join(' · '), style: const TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
                 ],
               ),
             ),
@@ -513,7 +591,7 @@ class _CampoClienteState extends State<CampoCliente> {
                       dense: true,
                       leading: const Icon(Icons.person_outline, color: Marca.verde),
                       title: Text('${s['nombre']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: s['direccion'] != null ? Text('${s['direccion']}', maxLines: 1, overflow: TextOverflow.ellipsis) : null,
+                      subtitle: (s['codigo'] != null || s['direccion'] != null) ? Text([if (s['codigo'] != null) '${s['codigo']}', if (s['direccion'] != null) '${s['direccion']}'].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis) : null,
                       onTap: () => _elegir(s),
                     ),
                 ],
@@ -547,7 +625,7 @@ class DetalleVenta extends StatelessWidget {
           final propia = v['vendedorId'] == u.id || u.puede('operaciones.a_nombre_de');
           final operable = jornadaAbierta && propia && u.puede('ventas.crear');
           final pendiente = estado == 'PENDIENTE' || estado == 'PARCIAL';
-          // Se puede retirar aunque ya esté pagada: el efectivo de más se devuelve al cliente
+          // Se puede retirar aunque ya esté pagada: lo pagado de más se devuelve al cliente
           final retirable =
               estado != 'ANULADA' && v['cerradaEn'] == null && items.any((i) => aInt(i['paquetes']) > aInt(i['paquetesRetirados']));
           // Abierta: se pueden agregar o quitar productos aunque ya esté cobrada (hasta cerrarla o cerrar la jornada)
@@ -584,6 +662,16 @@ class DetalleVenta extends StatelessWidget {
                   ],
                 ),
               ),
+              if (estado != 'ANULADA') ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    if (await abrirNotaVenta(context, v)) recargar();
+                  },
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: const Text('Emitir nota de venta'),
+                ),
+              ],
               if (operable && (pendiente || retirable)) ...[
                 const SizedBox(height: 8),
                 Row(
@@ -790,7 +878,7 @@ class _DatosEdicion {
 }
 
 /// Agregar o quitar productos de una venta abierta, aunque ya esté cobrada. Lo agregado sale del vehículo;
-/// lo quitado vuelve a él. Si el total baja de lo cobrado, la diferencia se devuelve en efectivo.
+/// lo quitado vuelve a él. Si el total baja de lo cobrado, la diferencia se devuelve al cliente.
 class EditarVenta extends StatefulWidget {
   const EditarVenta({super.key, required this.venta});
 
@@ -969,7 +1057,7 @@ void verImagen(BuildContext context, String url) {
   );
 }
 
-/// Aviso de efectivo a devolver al cliente (el servidor ya ajustó el cobro).
+/// Aviso de lo que hay que devolver al cliente (el servidor ya ajustó el cobro o lo marcó como devuelto).
 Future<void> _avisarDevolucion(BuildContext context, Object? monto) async {
   final devuelto = aNum(monto);
   if (devuelto <= 0 || !context.mounted) return;
@@ -977,8 +1065,9 @@ Future<void> _avisarDevolucion(BuildContext context, Object? monto) async {
     context: context,
     builder: (c) => AlertDialog(
       icon: const Icon(Icons.payments_outlined, color: Marca.verde),
-      title: const Text('Devolver efectivo'),
-      content: Text('Devuelva ${bs(devuelto)} al cliente. El cobro ya se ajustó.'),
+      title: const Text('Devolver al cliente'),
+      content: Text('Devuelva ${bs(devuelto)} al cliente como acuerden (efectivo o QR). '
+          'La venta ya quedó marcada como devuelta.'),
       actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Listo'))],
     ),
   );

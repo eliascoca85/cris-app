@@ -6,12 +6,15 @@ import '../../util/formato.dart';
 import '../../widgets/comunes.dart';
 
 class _Conteo {
-  _Conteo(this.productoId, this.nombre, this.esperado) : devueltos = esperado;
+  _Conteo(this.productoId, this.nombre, this.esperado, this.vigentes);
 
   final String productoId;
   final String nombre;
   final int esperado;
-  int devueltos;
+
+  /// Paquetes sin vencer: solo estos pueden quedarse en el vehículo (lo vencido vuelve al almacén).
+  final int vigentes;
+  int devueltos = 0;
   int danados = 0;
   int quedan = 0;
 
@@ -38,6 +41,9 @@ class _CierreJornadaState extends State<CierreJornada> {
   List<_Conteo>? _conteo;
   Map<String, dynamic>? _vista;
 
+  /// Qué se hizo con lo que sobró: true = volvió al almacén, false = se queda en el vehículo, null = sin responder.
+  bool? _alAlmacen;
+
   @override
   void dispose() {
     _efectivo.dispose();
@@ -51,21 +57,55 @@ class _CierreJornadaState extends State<CierreJornada> {
     if (mounted) setState(() => _vista = v);
     _conteo ??= [
       for (final s in (v['stockEsperado'] as List).cast<Map<String, dynamic>>())
-        if (aInt(s['paquetes']) > 0) _Conteo(s['productoId'] as String, '${s['producto']}', aInt(s['paquetes'])),
+        if (aInt(s['paquetes']) > 0)
+          _Conteo(s['productoId'] as String, '${s['producto']}', aInt(s['paquetes']), _vigentes(s['lotes'])),
     ];
     if (_efectivo.text.isEmpty) _efectivo.text = aNum(v['dinero']?['efectivoEsperado']).toStringAsFixed(2);
     return v;
+  }
+
+  /// Paquetes de lotes que no vencieron (sin fecha de vencimiento cuenta como vigente).
+  static int _vigentes(Object? lotes) {
+    final hoy = DateTime.now().toIso8601String().substring(0, 10);
+    var n = 0;
+    for (final l in (lotes as List? ?? const []).cast<Map<String, dynamic>>()) {
+      final vence = l['fechaVencimiento'] as String?;
+      if (vence == null || vence.substring(0, 10).compareTo(hoy) >= 0) n += aInt(l['paquetes']);
+    }
+    return n;
+  }
+
+  /// Aplica la respuesta a todos los productos; después se puede ajustar cada uno.
+  void _elegirDestino(bool alAlmacen) {
+    setState(() {
+      _alAlmacen = alAlmacen;
+      for (final c in _conteo!) {
+        c.danados = 0;
+        c.quedan = alAlmacen ? 0 : c.vigentes;
+        c.devueltos = c.esperado - c.quedan;
+      }
+    });
   }
 
   Future<void> _cerrar() async {
     final efectivo = double.tryParse(_efectivo.text.replaceAll(',', '.'));
     if (efectivo == null || efectivo < 0) return avisar(context, 'Indique el efectivo entregado', error: true);
     final conteo = _conteo!;
+    if (conteo.isNotEmpty && _alAlmacen == null) {
+      return avisar(context, 'Indique si devolvió el producto al almacén o se queda en el vehículo', error: true);
+    }
     if (conteo.any((c) => c.faltante < 0)) return avisar(context, 'Se contó más de lo que hay en el vehículo', error: true);
+    if (conteo.any((c) => c.quedan > c.vigentes)) {
+      return avisar(context, 'El producto vencido no puede quedarse en el vehículo: debe volver al almacén', error: true);
+    }
     final faltantes = conteo.fold<int>(0, (a, c) => a + c.faltante);
+    final devueltos = conteo.fold<int>(0, (a, c) => a + c.devueltos);
+    final quedan = conteo.fold<int>(0, (a, c) => a + c.quedan);
     final esperado = aNum(_vista?['dinero']?['efectivoEsperado']);
     final dif = efectivo - esperado;
     final avisos = [
+      if (devueltos > 0) '$devueltos paquete(s) vuelven al almacén.',
+      if (quedan > 0) '$quedan paquete(s) se quedan en el vehículo: los recibe la próxima jornada que se abra con él.',
       if (faltantes > 0) '$faltantes paquete(s) faltante(s).',
       if (dif.abs() >= 0.01) 'Diferencia de efectivo: ${bs(dif)}.',
     ];
@@ -73,6 +113,9 @@ class _CierreJornadaState extends State<CierreJornada> {
         [...avisos, 'Una vez cerrada no se puede modificar.'].join('\n'), si: 'Cerrar')) {
       return;
     }
+    if (!mounted) return;
+    // El vendedor que cierra la suya confirma una segunda vez: con la jornada se cierran todas sus ventas
+    if (!usuarioDe(context).puede('jornadas.cerrar') && !await _segundaConfirmacion(aInt(_vista?['ventasAbiertas']))) return;
     if (!mounted) return;
     final r = await ejecutar(
       context,
@@ -88,6 +131,31 @@ class _CierreJornadaState extends State<CierreJornada> {
       exito: 'Jornada cerrada',
     );
     if (r != null && mounted) Navigator.pop(context, true);
+  }
+
+  Future<bool> _segundaConfirmacion(int ventas) async {
+    final r = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded, color: Marca.tomate, size: 36),
+        title: const Text('¿Está seguro?'),
+        content: Text(
+          ventas == 0
+              ? 'Se cerrará su jornada. Ya no podrá vender ni cambiar nada en ella.'
+              : 'Se cerrará su jornada y sus $ventas venta${ventas == 1 ? '' : 's'}. '
+                  'Ya no podrá editarlas, cobrarlas ni retirar producto de ellas.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No, volver')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Marca.tomate),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(ventas == 0 ? 'Sí, cerrar' : 'Sí, cerrar todo'),
+          ),
+        ],
+      ),
+    );
+    return r == true;
   }
 
   @override
@@ -137,11 +205,40 @@ class _CierreJornadaState extends State<CierreJornada> {
                 ),
               ]),
             ),
-            const Titulo('Conteo del vehículo'),
+            const Titulo('Producto que sobró'),
             if (_conteo!.isEmpty)
               const Bloque(child: Text('El vehículo vuelve vacío.', style: TextStyle(color: Marca.tintaSuave)))
-            else
-              for (final c in _conteo!) _FilaConteo(conteo: c, onChanged: () => setState(() {})),
+            else ...[
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('¿Devolvió el producto al almacén o se queda en el vehículo?',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+              _OpcionDestino(
+                icono: Icons.warehouse_outlined,
+                titulo: 'Lo devolví al almacén',
+                detalle: 'El almacén lo recibe de vuelta.',
+                elegida: _alAlmacen == true,
+                onTap: () => _elegirDestino(true),
+              ),
+              _OpcionDestino(
+                icono: Icons.local_shipping_outlined,
+                titulo: 'Se queda en el vehículo',
+                detalle: 'Lo recibe la próxima jornada que se abra con este vehículo.',
+                elegida: _alAlmacen == false,
+                onTap: () => _elegirDestino(false),
+              ),
+              if (_alAlmacen == false && _conteo!.any((c) => c.vigentes < c.esperado))
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text('El producto vencido no se puede quedar: vuelve al almacén.',
+                      style: TextStyle(color: Marca.tomate, fontSize: 13, fontWeight: FontWeight.w600)),
+                ),
+              if (_alAlmacen != null) ...[
+                const Titulo('Conteo por producto'),
+                for (final c in _conteo!) _FilaConteo(conteo: c, onChanged: () => setState(() {})),
+              ],
+            ],
             if (hayDanados) ...[
               const SizedBox(height: 8),
               TextField(controller: _motivoDanados, decoration: const InputDecoration(labelText: 'Motivo de los dañados')),
@@ -152,6 +249,50 @@ class _CierreJornadaState extends State<CierreJornada> {
         },
       ),
       bottomNavigationBar: BarraAccion(texto: 'Cerrar jornada', icono: Icons.lock_outline, onPressed: puede ? _cerrar : null),
+    );
+  }
+}
+
+/// Una de las dos respuestas sobre el producto que sobró.
+class _OpcionDestino extends StatelessWidget {
+  const _OpcionDestino({required this.icono, required this.titulo, required this.detalle, required this.elegida, required this.onTap});
+
+  final IconData icono;
+  final String titulo;
+  final String detalle;
+  final bool elegida;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = elegida ? Marca.verde : Marca.tintaSuave;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: elegida ? Marca.verde.withValues(alpha: 0.08) : Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: elegida ? Marca.verde : Colors.black12, width: elegida ? 2 : 1),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(children: [
+              Icon(icono, color: color),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(titulo, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  Text(detalle, style: const TextStyle(color: Marca.tintaSuave, fontSize: 13)),
+                ]),
+              ),
+              Icon(elegida ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: color),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }

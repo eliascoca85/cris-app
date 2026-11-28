@@ -68,6 +68,8 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Se guarda la ubicación de cada venta y de las tiendas.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Para registrar ventas dictándolas por voz.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Para fotografiar comprobantes QR, tiendas y turriles.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

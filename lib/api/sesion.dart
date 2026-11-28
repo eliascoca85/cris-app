@@ -24,7 +24,12 @@ class Usuario {
   /// Vendedor o distribuidor sin permiso de operar a nombre de otros:
   /// la API solo le devuelve sus propias jornadas y ventas.
   bool get esVendedor =>
-      roles.isNotEmpty && roles.every((r) => r == 'VENDEDOR' || r == 'DISTRIBUIDOR') && !puede('operaciones.a_nombre_de');
+      roles.isNotEmpty &&
+      roles.every((r) => r == 'VENDEDOR' || r == 'DISTRIBUIDOR' || r == 'ENCARGADO') &&
+      !puede('operaciones.a_nombre_de');
+
+  /// Encargado de aperturas: abre jornadas de los vendedores sin el almacén; el almacén lo confirma después.
+  bool get autoservicio => puede('jornadas.autoabrir') && !puede('jornadas.gestionar');
 
   String get rolPrincipal {
     const nombres = {
@@ -33,6 +38,7 @@ class Usuario {
       'ALMACENERO': 'Almacenero',
       'VENDEDOR': 'Vendedor',
       'DISTRIBUIDOR': 'Distribuidor',
+      'ENCARGADO': 'Encargado',
     };
     return roles.map((r) => nombres[r] ?? r).join(' · ');
   }

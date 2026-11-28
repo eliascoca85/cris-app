@@ -58,41 +58,58 @@ class _PantallaCambiarPasswordState extends State<PantallaCambiarPassword> {
           if (widget.obligatorio)
             TextButton(
               onPressed: () => context.read<Sesion>().cerrar(),
-              child: const Text('Salir', style: TextStyle(color: Colors.white)),
+              child: const Text('Salir'),
             ),
         ],
       ),
-      body: Form(
-        key: _form,
-        child: ListView(padding: const EdgeInsets.all(20), children: [
-          if (widget.obligatorio)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 16),
-              child: Text('Su contraseña es temporal. Elija una nueva para continuar.', style: TextStyle(fontSize: 15)),
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Form(
+              key: _form,
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (widget.obligatorio)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 16),
+                      child: Text(
+                        'Su contraseña es temporal. Elija una nueva para continuar.',
+                        style: TextStyle(fontSize: 15),
+                      ),
+                    ),
+                  TextFormField(
+                    controller: _actual,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'Contraseña actual'),
+                    validator: (v) => (v ?? '').isEmpty ? 'Ingrese la contraseña actual' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _nueva,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Nueva contraseña',
+                      helperText: 'Mínimo 8 caracteres, con letras y números',
+                    ),
+                    validator: _validarNueva,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _repetir,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'Repetir nueva contraseña'),
+                    validator: (v) => v != _nueva.text ? 'No coincide' : null,
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+                ],
+              ),
             ),
-          TextFormField(
-            controller: _actual,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Contraseña actual'),
-            validator: (v) => (v ?? '').isEmpty ? 'Ingrese la contraseña actual' : null,
           ),
-          const SizedBox(height: 12),
-          TextFormField(
-            controller: _nueva,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Nueva contraseña', helperText: 'Mínimo 8 caracteres, con letras y números'),
-            validator: _validarNueva,
-          ),
-          const SizedBox(height: 12),
-          TextFormField(
-            controller: _repetir,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Repetir nueva contraseña'),
-            validator: (v) => v != _nueva.text ? 'No coincide' : null,
-          ),
-          const SizedBox(height: 24),
-          FilledButton(onPressed: _guardar, child: const Text('Guardar')),
-        ]),
+        ),
       ),
     );
   }

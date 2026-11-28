@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../tema.dart';
 import '../../util/dispositivo.dart';
@@ -60,7 +61,7 @@ class _PestanaClientesState extends State<PestanaClientes> {
           child: TextField(
             controller: _q,
             onChanged: _escribir,
-            decoration: const InputDecoration(hintText: 'Buscar por nombre, NIT o teléfono', prefixIcon: Icon(Icons.search)),
+            decoration: const InputDecoration(hintText: 'Buscar por nombre, código, NIT o teléfono', prefixIcon: Icon(Icons.search)),
           ),
         ),
         Expanded(
@@ -100,6 +101,11 @@ class _TarjetaCliente extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${c['nombre']}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+              if (c['codigo'] != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: CodigoCliente(codigo: '${c['codigo']}'),
+                ),
               if (sub.isNotEmpty)
                 Text(sub.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
             ]),
@@ -125,6 +131,101 @@ class _Avatar extends StatelessWidget {
       backgroundColor: Marca.oro.withValues(alpha: 0.35),
       foregroundImage: url != null ? NetworkImage(url!) : null,
       child: Text(nombre.isEmpty ? '?' : nombre[0].toUpperCase(), style: const TextStyle(color: Marca.verde, fontWeight: FontWeight.w700)),
+    );
+  }
+}
+
+/// Insignia con el código de cliente CRISOY (p. ej. CRISOY-0001).
+class CodigoCliente extends StatelessWidget {
+  const CodigoCliente({super.key, required this.codigo, this.grande = false});
+
+  final String codigo;
+  final bool grande;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: grande ? 10 : 7, vertical: grande ? 4 : 2),
+      decoration: BoxDecoration(
+        color: Marca.oro.withValues(alpha: 0.22),
+        border: Border.all(color: Marca.oro),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        codigo,
+        style: TextStyle(
+          fontSize: grande ? 15 : 11.5,
+          fontWeight: FontWeight.w800,
+          color: Marca.verde,
+          letterSpacing: 0.6,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
+/// Código del cliente en su ficha. No todos tienen: quien gestiona clientes lo genera a pedido.
+class _FilaCodigo extends StatelessWidget {
+  const _FilaCodigo({required this.cliente, required this.gestionar, required this.alGenerar});
+
+  final Map<String, dynamic> cliente;
+  final bool gestionar;
+  final Future<void> Function() alGenerar;
+
+  Future<void> _generar(BuildContext context) async {
+    final ok = await confirmar(
+      context,
+      'Generar código de cliente',
+      'Se asignará a ${cliente['nombre']} el siguiente código correlativo de CRISOY (p. ej. CRISOY-0001).\n\n'
+          'El código queda fijo y no se puede cambiar después.',
+      si: 'Generar',
+    );
+    if (!ok || !context.mounted) return;
+    final r = await ejecutar(context, () => apiDe(context).post('/clientes/${cliente['id']}/codigo'));
+    if (r is Map && context.mounted) {
+      avisar(context, 'Código asignado: ${r['codigo']}');
+      await alGenerar();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final codigo = cliente['codigo'] as String?;
+    if (codigo != null) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(
+          children: [
+            const Text('Código', style: TextStyle(color: Marca.tintaSuave)),
+            const Spacer(),
+            CodigoCliente(codigo: codigo, grande: true),
+            IconButton(
+              tooltip: 'Copiar código',
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: codigo));
+                if (context.mounted) avisar(context, 'Código copiado');
+              },
+              icon: const Icon(Icons.copy_rounded, size: 18),
+            ),
+          ],
+        ),
+      );
+    }
+    if (!gestionar) return const Dato('Código', 'Sin código');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          const Expanded(child: Text('Sin código de cliente', style: TextStyle(color: Marca.tintaSuave))),
+          OutlinedButton.icon(
+            onPressed: () => _generar(context),
+            icon: const Icon(Icons.qr_code_2, size: 18),
+            label: const Text('Generar código'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -233,6 +334,7 @@ class DetalleCliente extends StatelessWidget {
                     ),
                 ]),
                 const SizedBox(height: 8),
+                _FilaCodigo(cliente: c, gestionar: gestionar, alGenerar: recargar),
                 if (c['nitCi'] != null) Dato('NIT / CI', '${c['nitCi']}'),
                 if (c['telefono'] != null) Dato('Teléfono', '${c['telefono']}'),
                 if (c['direccion'] != null) Dato('Dirección', '${c['direccion']}'),
@@ -290,6 +392,7 @@ class _FormClienteState extends State<FormCliente> {
   late String? _fotoUrl = widget.cliente?['fotoUrl'] as String?;
   File? _foto;
   bool _gps = false;
+  bool _generarCodigo = false;
 
   @override
   void dispose() {
@@ -334,6 +437,7 @@ class _FormClienteState extends State<FormCliente> {
         'latitud': _lat,
         'longitud': _lng,
         'fotoUrl': _fotoUrl,
+        if (_generarCodigo) 'generarCodigo': true,
       };
       final id = widget.cliente?['id'];
       return id == null ? await api.post('/clientes', cuerpo) : await api.patch('/clientes/$id', cuerpo);
@@ -382,6 +486,35 @@ class _FormClienteState extends State<FormCliente> {
           const SizedBox(height: 12),
           TextFormField(controller: _ref, decoration: const InputDecoration(labelText: 'Referencia (p. ej. frente a la plaza)')),
           const SizedBox(height: 16),
+          if (widget.cliente?['codigo'] != null)
+            Bloque(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Row(children: [
+                const Icon(Icons.qr_code_2, color: Marca.verde),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('Código de cliente', style: TextStyle(fontWeight: FontWeight.w600))),
+                CodigoCliente(codigo: '${widget.cliente!['codigo']}', grande: true),
+              ]),
+            )
+          else
+            Bloque(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              child: Row(children: [
+                const Icon(Icons.qr_code_2, color: Marca.verde),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Asignar código CRISOY', style: TextStyle(fontWeight: FontWeight.w600)),
+                      Text('Opcional · No todos los clientes lo necesitan', style: TextStyle(fontSize: 12, color: Marca.tintaSuave)),
+                    ],
+                  ),
+                ),
+                Switch(value: _generarCodigo, onChanged: (v) => setState(() => _generarCodigo = v)),
+              ]),
+            ),
+          const SizedBox(height: 12),
           Bloque(
             padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
             child: Row(children: [

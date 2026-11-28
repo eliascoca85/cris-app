@@ -121,7 +121,9 @@ class ClienteApi {
   // ─── Pedidos ───
 
   Future<dynamic> get(String ruta, [Map<String, dynamic>? consulta]) => _enviar('GET', ruta, consulta: consulta);
-  Future<dynamic> post(String ruta, [Object? cuerpo]) => _enviar('POST', ruta, cuerpo: cuerpo ?? const {});
+  /// [espera]: tiempo máximo de respuesta, si la operación tarda más de lo normal (p. ej. la IA).
+  Future<dynamic> post(String ruta, [Object? cuerpo, Duration? espera]) =>
+      _enviar('POST', ruta, cuerpo: cuerpo ?? const {}, espera: espera);
   Future<dynamic> patch(String ruta, Object cuerpo) => _enviar('PATCH', ruta, cuerpo: cuerpo);
 
   Future<dynamic> _enviar(
@@ -130,6 +132,7 @@ class ClienteApi {
     Map<String, dynamic>? consulta,
     Object? cuerpo,
     bool reintentar = true,
+    Duration? espera,
   }) async {
     if (!apiConfigurada) {
       throw ApiError(0, 'SIN_CONFIGURAR', 'Falta la dirección del servidor (API_URL).');
@@ -139,7 +142,7 @@ class ClienteApi {
 
     http.Response res;
     try {
-      res = await http.Response.fromStream(await _http.send(req).timeout(_espera));
+      res = await http.Response.fromStream(await _http.send(req).timeout(espera ?? _espera));
     } on TimeoutException {
       throw ApiError(0, 'SIN_CONEXION', 'El servidor tardó demasiado. Revise su conexión.');
     } on SocketException {
@@ -149,7 +152,9 @@ class ClienteApi {
     }
 
     if (res.statusCode == 401 && reintentar && !ruta.startsWith('/auth/') && _refresh != null) {
-      if (await _renovarUnaVez()) return _enviar(metodo, ruta, consulta: consulta, cuerpo: cuerpo, reintentar: false);
+      if (await _renovarUnaVez()) {
+        return _enviar(metodo, ruta, consulta: consulta, cuerpo: cuerpo, reintentar: false, espera: espera);
+      }
       alExpirar?.call();
     }
 
@@ -174,7 +179,7 @@ class ClienteApi {
 
   // ─── Imágenes: subida directa a Cloudinary con firma del servidor ───
 
-  /// [tipo]: turril | comprobante | cliente. Devuelve la `secure_url`.
+  /// [tipo]: comprobante | cliente | producto | empresa. Devuelve la `secure_url`.
   Future<String> subirImagen(File archivo, String tipo) async {
     final firma = await post('/archivos/firma', {'tipo': tipo}) as Map<String, dynamic>;
     final campos = (firma['campos'] as Map).map((k, v) => MapEntry('$k', '$v'));
