@@ -286,11 +286,11 @@ class _NuevaVentaState extends State<NuevaVenta> {
     _precios = precios;
     final opciones = [
       for (final s in (r[0] as List).cast<Map<String, dynamic>>())
-        if (aInt(s['paquetes']) > 0)
+        if (_vendibles(s) > 0)
           OpcionProducto(
             id: s['productoId'] as String,
             nombre: '${s['producto']}',
-            disponible: aInt(s['paquetes']),
+            disponible: _vendibles(s),
             detalle: precios[s['productoId']] == null ? 'sin precio' : '${bs(precios[s['productoId']])} c/u',
           ),
     ];
@@ -927,7 +927,7 @@ class _EditarVentaState extends State<EditarVenta> {
         if (p['precioPaquete'] != null) p['id'] as String: aNum(p['precioPaquete']).toDouble(),
     };
     _precios = precios;
-    final enVehiculo = {for (final s in (r[0] as List).cast<Map<String, dynamic>>()) s['productoId'] as String: aInt(s['paquetes'])};
+    final enVehiculo = {for (final s in (r[0] as List).cast<Map<String, dynamic>>()) s['productoId'] as String: _vendibles(s)};
     final nombres = {
       for (final p in productos) p['id'] as String: '${p['nombre']}',
       for (final i in (widget.venta['items'] as List? ?? const []).cast<Map<String, dynamic>>())
@@ -1161,3 +1161,6 @@ Future<bool> _retirar(
   await _avisarDevolucion(context, r['devuelto']);
   return true;
 }
+
+/// Paquetes que se pueden vender del vehículo: sin los vencidos (servidores antiguos solo mandan `paquetes`).
+int _vendibles(Map<String, dynamic> s) => aInt(s['vendibles'] ?? s['paquetes']);

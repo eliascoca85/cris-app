@@ -7,6 +7,7 @@ import 'api/sesion.dart';
 import 'pantallas/cambiar_password.dart';
 import 'pantallas/inicio.dart';
 import 'pantallas/login.dart';
+import 'pantallas/sin_conexion.dart';
 import 'tema.dart';
 
 void main() {
@@ -46,6 +47,7 @@ class _Raiz extends StatelessWidget {
     return switch (s.estado) {
       EstadoSesion.cargando => const Scaffold(body: Center(child: CircularProgressIndicator())),
       EstadoSesion.fuera => const PantallaLogin(),
+      EstadoSesion.sinConexion => const PantallaSinConexion(),
       EstadoSesion.dentro when s.usuario!.debeCambiarPassword => const PantallaCambiarPassword(obligatorio: true),
       EstadoSesion.dentro => Inicio(key: ValueKey(s.usuario!.id)),
     };

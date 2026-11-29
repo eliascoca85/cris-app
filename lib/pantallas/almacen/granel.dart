@@ -30,12 +30,16 @@ String _plural(int n, String uno, String varios) => '$n ${n == 1 ? uno : varios}
 /// Mediodía en Bolivia, para que la fecha elegida no se corra un día al guardarse.
 String _fechaApi(DateTime d) => '${diaApi(d)}T12:00:00-04:00';
 
-Future<DateTime?> _elegirDia(BuildContext context, DateTime? inicial, {bool futuro = true}) => showDatePicker(
-      context: context,
-      initialDate: inicial ?? DateTime.now(),
-      firstDate: DateTime(2020),
-      lastDate: futuro ? DateTime(DateTime.now().year + 10) : DateTime.now(),
-    );
+/// [vencimiento]: para aceite que entra, desde hoy (el servidor no recibe aceite vencido).
+Future<DateTime?> _elegirDia(BuildContext context, DateTime? inicial, {bool futuro = true, bool vencimiento = false}) {
+  final ahora = DateTime.now();
+  final desde = vencimiento ? DateTime(ahora.year, ahora.month, ahora.day) : DateTime(2020);
+  final hasta = futuro ? DateTime(ahora.year + 10) : ahora;
+  var inicio = inicial ?? ahora;
+  if (inicio.isBefore(desde)) inicio = desde;
+  if (inicio.isAfter(hasta)) inicio = hasta;
+  return showDatePicker(context: context, initialDate: inicio, firstDate: desde, lastDate: hasta);
+}
 
 /// Turriles que le debemos a un proveedor (sin distinguir mayúsculas ni espacios).
 int _debemosA(Map<String, dynamic>? prestamos, String proveedor) {
@@ -544,7 +548,7 @@ class _DetalleDepositoState extends State<DetalleDeposito> {
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: () async {
-                  final x = await _elegirDia(c, vence);
+                  final x = await _elegirDia(c, vence, vencimiento: true);
                   if (x != null) setD(() => vence = x);
                 },
                 icon: const Icon(Icons.event_busy_outlined, size: 18),
@@ -874,7 +878,7 @@ class _NuevoDepositoState extends State<NuevoDeposito> {
           Expanded(
             child: OutlinedButton.icon(
               onPressed: () async {
-                final d = await _elegirDia(context, _vence);
+                final d = await _elegirDia(context, _vence, vencimiento: true);
                 if (d != null) setState(() => _vence = d);
               },
               icon: const Icon(Icons.event_busy_outlined),
@@ -1198,7 +1202,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: () async {
-                    final d = await _elegirDia(context, _venceComun);
+                    final d = await _elegirDia(context, _venceComun, vencimiento: true);
                     if (d != null) setState(() => _venceComun = d);
                   },
                   icon: const Icon(Icons.event_busy_outlined, size: 18),
@@ -1271,7 +1275,7 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        final d = await _elegirDia(context, f.vence);
+                        final d = await _elegirDia(context, f.vence, vencimiento: true);
                         if (d != null) setState(() => f.vence = d);
                       },
                       icon: const Icon(Icons.event_busy_outlined, size: 18),

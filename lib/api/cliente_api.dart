@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -48,6 +49,12 @@ class ClienteApi {
   String? _access;
   String? _refresh;
   Future<bool>? _renovando;
+
+  /// Claves de escrituras que quedaron sin respuesta (señal caída): si se reenvía exactamente lo mismo,
+  /// se reutiliza la clave y el servidor devuelve lo ya guardado en vez de duplicar la venta o el cobro.
+  final _pendientes = <String, ({String clave, DateTime hasta})>{};
+  static const _clavePendiente = Duration(minutes: 15);
+  final _azar = Random.secure();
 
   /// Se llama cuando la sesión ya no se puede renovar (expiró o fue cerrada).
   void Function()? alExpirar;
@@ -123,8 +130,44 @@ class ClienteApi {
   Future<dynamic> get(String ruta, [Map<String, dynamic>? consulta]) => _enviar('GET', ruta, consulta: consulta);
   /// [espera]: tiempo máximo de respuesta, si la operación tarda más de lo normal (p. ej. la IA).
   Future<dynamic> post(String ruta, [Object? cuerpo, Duration? espera]) =>
-      _enviar('POST', ruta, cuerpo: cuerpo ?? const {}, espera: espera);
-  Future<dynamic> patch(String ruta, Object cuerpo) => _enviar('PATCH', ruta, cuerpo: cuerpo);
+      _escribir('POST', ruta, cuerpo ?? const {}, espera);
+  Future<dynamic> patch(String ruta, Object cuerpo) => _escribir('PATCH', ruta, cuerpo, null);
+
+  String _nuevaClave() => List.generate(16, (_) => _azar.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+
+  /// Escrituras con Idempotency-Key: un reintento (automático o del usuario) nunca registra dos veces.
+  Future<dynamic> _escribir(String metodo, String ruta, Object cuerpo, Duration? espera) async {
+    final ahora = DateTime.now();
+    _pendientes.removeWhere((_, p) => p.hasta.isBefore(ahora));
+    // La ubicación no cuenta: el GPS puede llegar entre el primer envío y el reintento de la misma venta
+    final base = cuerpo is Map ? (Map.of(cuerpo)..remove('latitud')..remove('longitud')) : cuerpo;
+    final huella = '$metodo $ruta ${jsonEncode(base)}';
+    final clave = _pendientes[huella]?.clave ?? _nuevaClave();
+    try {
+      for (var intento = 0;; intento++) {
+        try {
+          final r = await _enviar(metodo, ruta, cuerpo: cuerpo, espera: espera, clave: clave);
+          _pendientes.remove(huella);
+          return r;
+        } on ApiError catch (e) {
+          // El envío anterior con esta clave sigue procesándose en el servidor: se espera su resultado
+          if (e.codigo == 'EN_PROCESO' && intento < 10) {
+            await Future<void>.delayed(const Duration(milliseconds: 1500));
+            continue;
+          }
+          rethrow;
+        }
+      }
+    } on ApiError catch (e) {
+      // Sin respuesta (o aún en proceso) no se sabe si se guardó: se recuerda la clave para el reintento
+      if (e.status == 0 || e.status >= 500 || e.codigo == 'EN_PROCESO') {
+        _pendientes[huella] = (clave: clave, hasta: DateTime.now().add(_clavePendiente));
+      } else {
+        _pendientes.remove(huella);
+      }
+      rethrow;
+    }
+  }
 
   Future<dynamic> _enviar(
     String metodo,
@@ -133,27 +176,31 @@ class ClienteApi {
     Object? cuerpo,
     bool reintentar = true,
     Duration? espera,
+    String? clave,
   }) async {
     if (!apiConfigurada) {
       throw ApiError(0, 'SIN_CONFIGURAR', 'Falta la dirección del servidor (API_URL).');
     }
     final req = http.Request(metodo, _uri(ruta, consulta))..headers.addAll(_cabeceras);
+    if (clave != null) req.headers['Idempotency-Key'] = clave;
     if (cuerpo != null && metodo != 'GET') req.body = jsonEncode(cuerpo);
 
+    // En una escritura sin respuesta no se sabe si se guardó: reintentar es seguro (no se duplica)
+    final aviso = clave != null ? ' Puede volver a intentarlo: no se registrará dos veces.' : '';
     http.Response res;
     try {
       res = await http.Response.fromStream(await _http.send(req).timeout(espera ?? _espera));
     } on TimeoutException {
-      throw ApiError(0, 'SIN_CONEXION', 'El servidor tardó demasiado. Revise su conexión.');
+      throw ApiError(0, 'SIN_CONEXION', 'El servidor tardó demasiado. Revise su conexión.$aviso');
     } on SocketException {
-      throw ApiError(0, 'SIN_CONEXION', 'Sin conexión a internet.');
+      throw ApiError(0, 'SIN_CONEXION', 'Sin conexión a internet.$aviso');
     } on http.ClientException {
-      throw ApiError(0, 'SIN_CONEXION', 'No se pudo contactar al servidor.');
+      throw ApiError(0, 'SIN_CONEXION', 'No se pudo contactar al servidor.$aviso');
     }
 
     if (res.statusCode == 401 && reintentar && !ruta.startsWith('/auth/') && _refresh != null) {
       if (await _renovarUnaVez()) {
-        return _enviar(metodo, ruta, consulta: consulta, cuerpo: cuerpo, reintentar: false, espera: espera);
+        return _enviar(metodo, ruta, consulta: consulta, cuerpo: cuerpo, reintentar: false, espera: espera, clave: clave);
       }
       alExpirar?.call();
     }

@@ -2,7 +2,8 @@ import 'package:flutter/foundation.dart';
 
 import 'cliente_api.dart';
 
-enum EstadoSesion { cargando, fuera, dentro }
+/// [sinConexion]: hay sesión guardada pero no se pudo renovar (sin red o servidor caído).
+enum EstadoSesion { cargando, fuera, sinConexion, dentro }
 
 class Usuario {
   Usuario.desde(Map<String, dynamic> m)
@@ -62,6 +63,7 @@ class Sesion extends ChangeNotifier {
 
   /// Al abrir la app: si hay refresh guardado, se renueva la sesión.
   Future<void> iniciar() async {
+    if (estado == EstadoSesion.sinConexion) _set(EstadoSesion.cargando);
     if (await api.leerRefreshGuardado() == null) return _set(EstadoSesion.fuera);
     try {
       final r = await api.renovar();
@@ -69,11 +71,19 @@ class Sesion extends ChangeNotifier {
       usuario = Usuario.desde(r['usuario'] as Map<String, dynamic>);
       _set(EstadoSesion.dentro);
     } on ApiError catch (e) {
-      // Sin red se conserva el token para reintentar; con 401 ya se borró
-      aviso = e.status == 401 ? null : e.texto;
-      _set(EstadoSesion.fuera);
+      if (e.status == 401) {
+        // La sesión venció o la cerraron: el token ya se borró
+        aviso = null;
+        return _set(EstadoSesion.fuera);
+      }
+      // Sin red se conserva la sesión y se ofrece reintentar, en vez de pedir la contraseña
+      aviso = e.texto;
+      _set(EstadoSesion.sinConexion);
     }
   }
+
+  /// Desde la pantalla sin conexión: entrar con otro usuario (descarta la sesión guardada).
+  Future<void> usarOtroUsuario() => _salir(null);
 
   Future<void> ingresar(String usuarioTexto, String password) async {
     final r = await api.post('/auth/login', {'usuario': usuarioTexto.trim(), 'password': password, 'canal': 'APP'})
