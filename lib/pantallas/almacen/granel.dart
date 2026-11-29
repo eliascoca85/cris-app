@@ -96,6 +96,37 @@ class _PantallaGranelState extends State<PantallaGranel> {
     if (cambio == true) _cambio();
   }
 
+  /// El aceite llega en turriles o en camión cisterna (que se descarga en los tanques).
+  Future<void> _recibir() async {
+    final cisterna = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('¿Cómo llegó el aceite?', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.local_shipping_outlined),
+            title: const Text('En turriles'),
+            subtitle: const Text('Cada turril con su número, capacidad y vencimiento'),
+            onTap: () => Navigator.pop(c, false),
+          ),
+          ListTile(
+            leading: const Icon(Icons.water_drop_outlined),
+            title: const Text('En cisterna'),
+            subtitle: const Text('Se descarga en uno o varios tanques'),
+            onTap: () => Navigator.pop(c, true),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (cisterna == null || !mounted) return;
+    await _abrir(cisterna ? const NuevaCisterna() : const NuevaRecepcion());
+  }
+
   @override
   Widget build(BuildContext context) {
     final gestiona = usuarioDe(context).puede('granel.gestionar');
@@ -110,9 +141,9 @@ class _PantallaGranelState extends State<PantallaGranel> {
       ]),
       floatingActionButton: gestiona
           ? FloatingActionButton.extended(
-              onPressed: () => _abrir(const NuevaRecepcion()),
+              onPressed: _recibir,
               icon: const Icon(Icons.local_shipping_outlined),
-              label: const Text('Recibir turriles'),
+              label: const Text('Recibir aceite'),
             )
           : null,
       body: Column(children: [
@@ -691,11 +722,16 @@ class _DetalleDepositoState extends State<DetalleDeposito> {
             child: Row(children: [
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${_tipoMovimiento[m['tipo']] ?? m['tipo']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(m['recepcionCisterna'] != null ? 'Cisterna' : '${_tipoMovimiento[m['tipo']] ?? m['tipo']}',
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
                   Text(
                     [
                       fechaHora(m['fecha']),
                       if (m['usuario']?['nombre'] != null) m['usuario']['nombre'],
+                      if (m['recepcionCisterna'] != null) ...[
+                        '${m['recepcionCisterna']['proveedor']}',
+                        if ('${m['recepcionCisterna']['placa'] ?? ''}'.isNotEmpty) 'placa ${m['recepcionCisterna']['placa']}',
+                      ],
                       if (m['produccion']?['lote']?['codigo'] != null)
                         'Lote ${m['produccion']['lote']['codigo']}'
                       else if ('${m['observacion'] ?? ''}'.isNotEmpty)
@@ -1356,6 +1392,309 @@ class _NuevaRecepcionState extends State<NuevaRecepcion> {
   }
 }
 
+// ─── Recepción de cisterna ───
+
+class _FilaTanque {
+  _FilaTanque() : litros = TextEditingController();
+
+  String? depositoId;
+  final TextEditingController litros;
+
+  void dispose() => litros.dispose();
+}
+
+/// Camión cisterna que se descarga en uno o varios tanques (sin pasar el espacio libre de cada uno).
+class NuevaCisterna extends StatefulWidget {
+  const NuevaCisterna({super.key});
+
+  @override
+  State<NuevaCisterna> createState() => _NuevaCisternaState();
+}
+
+class _NuevaCisternaState extends State<NuevaCisterna> {
+  final _proveedor = TextEditingController();
+  final _placa = TextEditingController();
+  final _obs = TextEditingController();
+  final _filas = [_FilaTanque()];
+  DateTime _fecha = DateTime.now();
+  DateTime? _vence;
+  bool _guardando = false;
+  Map<String, dynamic>? _prestamos;
+  List<Map<String, dynamic>>? _tanques;
+  Object? _errorTanques;
+  List<Map<String, dynamic>> _usuarios = const [];
+  String? _recibidoPor;
+
+  @override
+  void initState() {
+    super.initState();
+    final api = apiDe(context);
+    _cargarTanques();
+    // Solo para sugerir los proveedores ya registrados
+    api.get('/granel/prestamos').then((r) {
+      if (mounted) setState(() => _prestamos = (r as Map).cast<String, dynamic>());
+    }).catchError((_) {});
+    if (usuarioDe(context).puede('operaciones.a_nombre_de')) {
+      api.get('/usuarios/opciones', {'rol': 'ALMACENERO,ADMINISTRADOR'}).then((r) {
+        if (mounted) setState(() => _usuarios = (r as List).cast<Map<String, dynamic>>());
+      }).catchError((_) {});
+    }
+  }
+
+  Future<void> _cargarTanques() async {
+    setState(() => _errorTanques = null);
+    try {
+      final r = await apiDe(context).get('/granel', {'tipo': 'TANQUE'});
+      if (!mounted) return;
+      setState(() => _tanques = [
+            for (final t in (r as List).cast<Map<String, dynamic>>())
+              if (t['estado'] != 'INACTIVO') t,
+          ]);
+    } catch (e) {
+      if (mounted) setState(() => _errorTanques = e);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_proveedor, _placa, _obs]) {
+      c.dispose();
+    }
+    for (final f in _filas) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  Map<String, dynamic>? _tanque(String? id) {
+    for (final t in _tanques ?? const <Map<String, dynamic>>[]) {
+      if (t['id'] == id) return t;
+    }
+    return null;
+  }
+
+  double _libre(Map<String, dynamic> t) {
+    final l = aNum(t['capacidadLitros']) - aNum(t['saldoLitros']);
+    return l < 0 ? 0 : l;
+  }
+
+  double get _total => _filas.fold(0, (a, f) => a + (_decimal(f.litros.text) ?? 0));
+
+  void _quitar(_FilaTanque f) {
+    setState(() => _filas.remove(f));
+    WidgetsBinding.instance.addPostFrameCallback((_) => f.dispose());
+  }
+
+  Future<void> _guardar() async {
+    if (_proveedor.text.trim().isEmpty) return avisar(context, 'Indique el proveedor', error: true);
+    if (_vence == null) return avisar(context, 'Indique la fecha de vencimiento del aceite', error: true);
+    final usados = <String>{};
+    for (final (i, f) in _filas.indexed) {
+      final t = _tanque(f.depositoId);
+      if (t == null) return avisar(context, 'Fila ${i + 1}: elija el tanque', error: true);
+      if (!usados.add('${t['id']}')) return avisar(context, 'El tanque ${t['numero']} está repetido', error: true);
+      final l = _decimal(f.litros.text);
+      if (l == null || l <= 0) return avisar(context, 'Tanque ${t['numero']}: los litros deben ser mayores a 0', error: true);
+      if (l > _libre(t)) {
+        return avisar(context, 'Al tanque ${t['numero']} solo le caben ${_num(_libre(t))} L: reparta el resto en otro tanque',
+            error: true);
+      }
+    }
+    setState(() => _guardando = true);
+    final ok = await ejecutar(
+      context,
+      () => apiDe(context).post('/granel/cisternas', {
+        'proveedor': _proveedor.text.trim(),
+        if (_placa.text.trim().isNotEmpty) 'placa': _placa.text.trim(),
+        'fechaRecepcion': _fechaApi(_fecha),
+        'fechaVencimiento': diaApi(_vence!),
+        if (_obs.text.trim().isNotEmpty) 'observacion': _obs.text.trim(),
+        'recibidoPorId': ?_recibidoPor,
+        'tanques': [
+          for (final f in _filas) {'depositoId': f.depositoId, 'litros': _decimal(f.litros.text)},
+        ],
+      }),
+      exito: 'Cisterna registrada',
+    );
+    if (!mounted) return;
+    setState(() => _guardando = false);
+    if (ok != null) Navigator.pop(context, true);
+  }
+
+  Widget _filaTanque(int i, _FilaTanque f) {
+    final tanques = _tanques!;
+    final otros = {for (final x in _filas) if (x != f && x.depositoId != null) x.depositoId};
+    final t = _tanque(f.depositoId);
+    final l = _decimal(f.litros.text);
+    final pasa = t != null && l != null && l > _libre(t);
+    return Padding(
+      key: ObjectKey(f),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Bloque(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: f.depositoId,
+                isExpanded: true,
+                decoration: InputDecoration(labelText: 'Tanque ${i + 1} *', isDense: true),
+                items: [
+                  for (final x in tanques)
+                    if (!otros.contains(x['id']))
+                      DropdownMenuItem(
+                        value: '${x['id']}',
+                        child: Text('${x['numero']} · libre ${_num(_libre(x))} L', overflow: TextOverflow.ellipsis),
+                      ),
+                ],
+                onChanged: (v) => setState(() => f.depositoId = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 104,
+              child: TextField(
+                controller: f.litros,
+                onChanged: (_) => setState(() {}),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: _decimales,
+                decoration: const InputDecoration(labelText: 'Litros *', suffixText: 'L', isDense: true),
+              ),
+            ),
+            IconButton(tooltip: 'Quitar', onPressed: _filas.length == 1 ? null : () => _quitar(f), icon: const Icon(Icons.delete_outline)),
+          ]),
+          if (t != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(children: [
+                Expanded(
+                  child: Text(
+                    pasa
+                        ? 'Solo caben ${_num(_libre(t))} L en ${t['numero']}'
+                        : 'Tiene ${_num(aNum(t['saldoLitros']))} de ${_num(aNum(t['capacidadLitros']))} L · libre ${_num(_libre(t))} L',
+                    style: TextStyle(fontSize: 12.5, color: pasa ? Marca.tomate : Marca.tintaSuave, fontWeight: pasa ? FontWeight.w600 : null),
+                  ),
+                ),
+                if (!pasa && _libre(t) > 0 && l != _libre(t))
+                  TextButton(
+                    onPressed: () => setState(() => f.litros.text = _num(_libre(t))),
+                    child: const Text('Llenarlo'),
+                  ),
+              ]),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _tanquesUi() {
+    if (_errorTanques != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('No se pudieron cargar los tanques.', style: TextStyle(color: Marca.tomate)),
+        TextButton.icon(onPressed: _cargarTanques, icon: const Icon(Icons.refresh), label: const Text('Reintentar')),
+      ]);
+    }
+    final tanques = _tanques;
+    if (tanques == null) return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()));
+    if (tanques.isEmpty) {
+      return const Text('No hay tanques registrados. Créelos con «Tanque / saldo inicial».', style: TextStyle(color: Marca.tomate));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final (i, f) in _filas.indexed) _filaTanque(i, f),
+      if (_filas.length < tanques.length)
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _filas.add(_FilaTanque())),
+          icon: const Icon(Icons.add),
+          label: const Text('Otro tanque'),
+        ),
+      const Padding(
+        padding: EdgeInsets.only(top: 4),
+        child: Text('Si no entra todo en un tanque, reparta los litros en varios.', style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
+      ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final conocidos = _proveedoresDe(_prestamos);
+    final total = _total;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Recepción de cisterna')),
+      body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
+        TextField(
+          controller: _proveedor,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(labelText: 'Proveedor *'),
+        ),
+        if (_proveedor.text.trim().isEmpty)
+          _SugerenciasProveedor(proveedores: conocidos, elegir: (p) => setState(() => _proveedor.text = p)),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _placa,
+          textCapitalization: TextCapitalization.characters,
+          maxLength: 20,
+          decoration: const InputDecoration(labelText: 'Placa de la cisterna', hintText: 'Ej.: 1234-ABC', counterText: ''),
+        ),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final d = await _elegirDia(context, _fecha, futuro: false);
+                if (d != null) setState(() => _fecha = d);
+              },
+              icon: const Icon(Icons.event),
+              label: Text('Recibido el ${dia(diaApi(_fecha))}'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final d = await _elegirDia(context, _vence, vencimiento: true);
+                if (d != null) setState(() => _vence = d);
+              },
+              icon: const Icon(Icons.event_busy_outlined),
+              label: Text(_vence == null ? 'Vencimiento *' : 'Vence ${dia(diaApi(_vence!))}'),
+            ),
+          ),
+        ]),
+        const Padding(
+          padding: EdgeInsets.only(top: 4),
+          child: Text('Cada tanque vence con lo más antiguo que contiene.', style: TextStyle(fontSize: 12.5, color: Marca.tintaSuave)),
+        ),
+        if (_usuarios.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String?>(
+            initialValue: _recibidoPor,
+            decoration: const InputDecoration(labelText: 'Recibido por'),
+            items: [
+              const DropdownMenuItem(value: null, child: Text('Yo mismo')),
+              for (final x in _usuarios)
+                if ('${x['id']}' != usuarioDe(context).id) DropdownMenuItem(value: '${x['id']}', child: Text('${x['nombre']}')),
+            ],
+            onChanged: (v) => setState(() => _recibidoPor = v),
+          ),
+        ],
+        const Titulo('¿En qué tanques se descargó?'),
+        _tanquesUi(),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _obs,
+          maxLines: 2,
+          minLines: 1,
+          decoration: const InputDecoration(labelText: 'Observación (opcional)', hintText: 'Ej.: nº de guía, litros según guía'),
+        ),
+      ]),
+      bottomNavigationBar: BarraAccion(
+        texto: _guardando ? 'Guardando…' : 'Registrar ${_num(total)} L',
+        icono: Icons.check,
+        onPressed: _guardando || _tanques == null || _tanques!.isEmpty ? null : _guardar,
+      ),
+    );
+  }
+}
+
 // ─── Recepciones ───
 
 class _Recepciones extends StatefulWidget {
@@ -1403,10 +1742,19 @@ class _RecepcionesState extends State<_Recepciones> {
                           ]),
                         ),
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                          Text(_plural(aInt(r['turriles']), 'turril', 'turriles'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                          Text(r['tipo'] == 'CISTERNA' ? 'Cisterna' : _plural(aInt(r['turriles']), 'turril', 'turriles'),
+                              style: const TextStyle(fontWeight: FontWeight.w700)),
                           Text('${r['vista']?['texto'] ?? ''}', style: const TextStyle(color: Marca.tintaSuave, fontSize: 12.5)),
                         ]),
                       ]),
+                      if (r['tipo'] == 'CISTERNA') ...[
+                        const SizedBox(height: 6),
+                        Wrap(spacing: 6, runSpacing: 6, children: [
+                          if ('${r['placa'] ?? ''}'.isNotEmpty) Etiqueta('Placa ${r['placa']}', color: Marca.tintaSuave),
+                          for (final t in (r['tanques'] as List? ?? const []))
+                            Etiqueta('${t['numero']} · ${_num(aNum(t['litros']))} L', color: Marca.verde),
+                        ]),
+                      ],
                       if (r['prestados'] != null || aInt(r['devueltos']) > 0) ...[
                         const SizedBox(height: 6),
                         Wrap(spacing: 6, runSpacing: 6, children: [
