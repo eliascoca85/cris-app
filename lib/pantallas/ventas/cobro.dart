@@ -24,7 +24,9 @@ class DatosCobro {
 
   /// Valida y arma el cuerpo para la API. Devuelve null y avisa si falta algo.
   Map<String, dynamic>? armar(BuildContext context, {required double maximo}) {
-    final m = montoNum;
+    // A centavos, como lo guarda el servidor: 0,004 no es un cobro y 30,004 no supera un saldo de 30
+    final crudo = montoNum;
+    final m = crudo == null ? null : double.parse(crudo.toStringAsFixed(2));
     if (m == null || m <= 0) {
       avisar(context, 'Indique el monto cobrado', error: true);
       return null;
@@ -40,7 +42,7 @@ class DatosCobro {
     }
     return {
       'metodo': metodo,
-      'monto': double.parse(m.toStringAsFixed(2)),
+      'monto': m,
       if (qr) 'titularPago': titular.text.trim(),
       if (!qr && observacion.text.trim().isNotEmpty) 'observacion': observacion.text.trim(),
     };
@@ -60,14 +62,21 @@ class FormCobro extends StatefulWidget {
 
 class _FormCobroState extends State<FormCobro> {
   static Future<Map<String, dynamic>>? _config;
+  static DateTime? _configHasta;
 
   @override
   void initState() {
     super.initState();
-    _config ??= apiDe(context).get('/configuracion').then((r) => (r as Map).cast<String, dynamic>()).catchError((_) {
-      _config = null;
-      return <String, dynamic>{};
-    });
+    // El QR de pago se renueva cada pocos minutos: si el administrador lo cambia, el vendedor no debe
+    // seguir mostrando el de la cuenta anterior hasta reiniciar la app
+    final ahora = DateTime.now();
+    if (_config == null || _configHasta == null || ahora.isAfter(_configHasta!)) {
+      _configHasta = ahora.add(const Duration(minutes: 5));
+      _config = apiDe(context).get('/configuracion').then((r) => (r as Map).cast<String, dynamic>()).catchError((_) {
+        _config = null;
+        return <String, dynamic>{};
+      });
+    }
   }
 
   void _cambio(VoidCallback f) {

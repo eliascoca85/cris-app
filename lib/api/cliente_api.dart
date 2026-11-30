@@ -41,6 +41,9 @@ class ClienteApi {
   ClienteApi();
 
   static const _claveRefresh = 'crisoy_refresh';
+
+  /// Refresh que la app propone para la próxima rotación (ver [renovar]).
+  static const _claveSiguiente = 'crisoy_refresh_siguiente';
   static const _espera = Duration(seconds: 30);
 
   final _almacen = const FlutterSecureStorage();
@@ -88,6 +91,8 @@ class ClienteApi {
     if (refresh != null) {
       _refresh = refresh;
       await _almacen.write(key: _claveRefresh, value: refresh);
+      // Empieza una cadena nueva: el siguiente propuesto ya se usó (o era de otra sesión)
+      await _almacen.delete(key: _claveSiguiente);
     }
   }
 
@@ -95,14 +100,32 @@ class ClienteApi {
     _access = null;
     _refresh = null;
     await _almacen.delete(key: _claveRefresh);
+    await _almacen.delete(key: _claveSiguiente);
   }
 
+  /// 256 bits al azar en base64url sin relleno (43 caracteres), igual que los que genera el servidor.
+  String _nuevoRefresh() => base64Url.encode(List.generate(32, (_) => _azar.nextInt(256))).replaceAll('=', '');
+
   /// Rota el refresh token. Varias llamadas a la vez comparten la misma renovación.
+  ///
+  /// La app propone el refresh siguiente y lo guarda antes de enviarlo. Si la respuesta se pierde
+  /// (señal caída), el servidor ya rotó la sesión: el reintento manda el mismo par y recibe esa misma
+  /// sesión, en vez de que el refresh viejo se tome como robado y se cierren todas las sesiones.
   Future<Map<String, dynamic>?> renovar() async {
     final r = _refresh;
     if (r == null) return null;
+    var siguiente = await _almacen.read(key: _claveSiguiente);
+    if (siguiente == null || siguiente == r) {
+      siguiente = _nuevoRefresh();
+      await _almacen.write(key: _claveSiguiente, value: siguiente);
+    }
     try {
-      final datos = await _enviar('POST', '/auth/refresh', cuerpo: {'refreshToken': r}, reintentar: false);
+      final datos = await _enviar(
+        'POST',
+        '/auth/refresh',
+        cuerpo: {'refreshToken': r, 'siguiente': siguiente},
+        reintentar: false,
+      );
       final m = datos as Map<String, dynamic>;
       await guardarSesion(access: m['accessToken'] as String, refresh: m['refreshToken'] as String);
       return m;

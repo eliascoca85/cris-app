@@ -60,7 +60,7 @@ class _CierreJornadaState extends State<CierreJornada> {
         if (aInt(s['paquetes']) > 0)
           _Conteo(s['productoId'] as String, '${s['producto']}', aInt(s['paquetes']), _vigentes(s['lotes'])),
     ];
-    if (_efectivo.text.isEmpty) _efectivo.text = aNum(v['dinero']?['efectivoEsperado']).toStringAsFixed(2);
+    // Sin prellenar (igual que la web): el vendedor escribe lo que contó, no acepta el esperado sin contar
     return v;
   }
 
@@ -201,7 +201,7 @@ class _CierreJornadaState extends State<CierreJornada> {
                   controller: _efectivo,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
-                  decoration: const InputDecoration(labelText: 'Efectivo entregado (Bs)'),
+                  decoration: const InputDecoration(labelText: 'Efectivo entregado (Bs)', hintText: 'Lo que contó'),
                 ),
               ]),
             ),

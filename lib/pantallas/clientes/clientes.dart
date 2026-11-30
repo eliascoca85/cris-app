@@ -427,7 +427,12 @@ class _FormClienteState extends State<FormCliente> {
     if (!_form.currentState!.validate()) return;
     final api = apiDe(context);
     final r = await ejecutar(context, () async {
-      if (_foto != null) _fotoUrl = await api.subirImagen(_foto!, 'cliente');
+      if (_foto != null) {
+        _fotoUrl = await api.subirImagen(_foto!, 'cliente');
+        // Ya subida: si se pierde la respuesta y se reintenta, va el mismo cuerpo (misma clave de
+        // idempotencia) y no se crea el cliente dos veces
+        _foto = null;
+      }
       final cuerpo = {
         'nombre': _nombre.text.trim(),
         'nitCi': _o(_nit),
@@ -478,13 +483,26 @@ class _FormClienteState extends State<FormCliente> {
             },
           ),
           const SizedBox(height: 12),
-          TextFormField(controller: _nit, decoration: const InputDecoration(labelText: 'NIT / CI')),
+          TextFormField(
+            controller: _nit,
+            maxLength: 20,
+            decoration: const InputDecoration(labelText: 'NIT / CI', counterText: ''),
+          ),
           const SizedBox(height: 12),
-          TextFormField(controller: _tel, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Teléfono')),
+          TextFormField(
+            controller: _tel,
+            keyboardType: TextInputType.phone,
+            maxLength: 20,
+            decoration: const InputDecoration(labelText: 'Teléfono', counterText: ''),
+          ),
           const SizedBox(height: 12),
-          TextFormField(controller: _dir, decoration: const InputDecoration(labelText: 'Dirección')),
+          TextFormField(controller: _dir, maxLength: 500, decoration: const InputDecoration(labelText: 'Dirección', counterText: '')),
           const SizedBox(height: 12),
-          TextFormField(controller: _ref, decoration: const InputDecoration(labelText: 'Referencia (p. ej. frente a la plaza)')),
+          TextFormField(
+            controller: _ref,
+            maxLength: 500,
+            decoration: const InputDecoration(labelText: 'Referencia (p. ej. frente a la plaza)', counterText: ''),
+          ),
           const SizedBox(height: 16),
           if (widget.cliente?['codigo'] != null)
             Bloque(

@@ -234,6 +234,9 @@ class _HojaDictadoVozState extends State<HojaDictadoVoz> with SingleTickerProvid
       }
 
       final bytes = await archivo.readAsBytes();
+      // El audio ya está en memoria: no se acumulan grabaciones en el teléfono
+      archivo.delete().ignore();
+      _archivoAudio = null;
       if (bytes.length < 500) {
         throw 'Audio muy corto o vacío. Intente hablar más cerca del micrófono.';
       }
@@ -289,7 +292,9 @@ class _HojaDictadoVozState extends State<HojaDictadoVoz> with SingleTickerProvid
           if (audio != null) 'formato': 'audio/wav',
           'texto': ?texto,
         },
-        const Duration(seconds: 45),
+        // El servidor prueba varios modelos hasta 50 s (ruta de 60 s): esperar menos dejaba la venta
+        // interpretándose en el servidor mientras la app ya mostraba error
+        const Duration(seconds: 60),
       ) as Map<String, dynamic>;
 
       if (!mounted) return;
