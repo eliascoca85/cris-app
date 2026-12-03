@@ -557,63 +557,6 @@ class _DetalleDepositoState extends State<DetalleDeposito> {
     );
   }
 
-  Future<void> _cargar(Map<String, dynamic> d) async {
-    final libre = aNum(d['capacidadLitros']) - aNum(d['saldoLitros']);
-    final cantidad = TextEditingController();
-    final obs = TextEditingController();
-    DateTime? vence;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, setD) => AlertDialog(
-          title: Text('Cargar ${_nombre(d)}'),
-          content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              TextField(
-                controller: cantidad,
-                autofocus: true,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: _decimales,
-                decoration: InputDecoration(labelText: 'Litros *', suffixText: 'L', helperText: 'Espacio libre: ${_num(libre)} L'),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final x = await _elegirDia(c, vence, vencimiento: true);
-                  if (x != null) setD(() => vence = x);
-                },
-                icon: const Icon(Icons.event_busy_outlined, size: 18),
-                label: Text(vence == null ? 'Vencimiento del aceite' : 'Vence ${dia(diaApi(vence!))}'),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
-                child: Text('El tanque vence con lo más antiguo.', style: TextStyle(fontSize: 12, color: Marca.tintaSuave)),
-              ),
-              const SizedBox(height: 12),
-              TextField(controller: obs, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Registrar carga')),
-          ],
-        ),
-      ),
-    );
-    if (ok != true || !mounted) return;
-    final n = _decimal(cantidad.text);
-    if (n == null || n <= 0) return avisar(context, 'Indique los litros cargados', error: true);
-    if (n > libre) return avisar(context, 'Solo hay espacio para ${_num(libre)} L', error: true);
-    await _hacer(
-      () => apiDe(context).post('$_ruta/carga', {
-        'litros': n,
-        if (vence != null) 'fechaVencimiento': diaApi(vence!),
-        if (obs.text.trim().isNotEmpty) 'observacion': obs.text.trim(),
-      }),
-      'Carga registrada',
-    );
-  }
-
   Future<void> _darDeBaja(Map<String, dynamic> d) async {
     final saldo = aNum(d['saldoLitros']);
     if (saldo > 0) {
@@ -672,13 +615,6 @@ class _DetalleDepositoState extends State<DetalleDeposito> {
             if (activo) ...[
               OutlinedButton.icon(style: boton, onPressed: () => _editar(d), icon: const Icon(Icons.edit_outlined, size: 18), label: const Text('Editar')),
               OutlinedButton.icon(style: boton, onPressed: () => _ajustar(d), icon: const Icon(Icons.straighten, size: 18), label: const Text('Ajustar saldo')),
-              if (d['tipo'] == 'TANQUE')
-                OutlinedButton.icon(
-                  style: boton,
-                  onPressed: () => _cargar(d),
-                  icon: const Icon(Icons.add_circle_outline, size: 18),
-                  label: const Text('Cargar tanque'),
-                ),
               OutlinedButton.icon(
                 style: boton.copyWith(foregroundColor: const WidgetStatePropertyAll(Marca.tomate)),
                 onPressed: () => _darDeBaja(d),
