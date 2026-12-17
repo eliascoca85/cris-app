@@ -1,0 +1,18 @@
+﻿[
+    {
+        "path":  "components/marco.tsx",
+        "hash":  "F83160821AE19798FF1407820A361B3B480E40A1937FC57E148B2E1FAE457208"
+    },
+    {
+        "path":  "components/ui.tsx",
+        "hash":  "144080860FE66087B3533BAD564901F8D4AA9C9877E26EDC797B6148D71BE56E"
+    },
+    {
+        "path":  "app/panel/page.tsx",
+        "hash":  "B5813BD4E53B31C545836A6462198B48B26B0415D912D71AC1BD3AC10C98BCF1"
+    },
+    {
+        "path":  "app/login/page.tsx",
+        "hash":  "8542A05672E4738DB575063D4FA026A4CED8BCFE15197BB4FAADC05FEAD560C0"
+    }
+]

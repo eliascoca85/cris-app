@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-18T00:00:00Z",
+  "title": "Design System: CRISOY App",
+  "extensions": {
+    "colorMeta": {
+      "verde-bosque": { "role": "primary", "displayName": "Verde bosque", "canonical": "#0D3B23" },
+      "verde-vivo": { "role": "primary", "displayName": "Verde vivo", "canonical": "#17573A" },
+      "oro": { "role": "secondary", "displayName": "Oro de foco", "canonical": "#F5C211" },
+      "ambar": { "role": "secondary", "displayName": "Ámbar de advertencia", "canonical": "#B7791F" },
+      "tomate": { "role": "tertiary", "displayName": "Tomate de error", "canonical": "#D4291E" },
+      "tinta": { "role": "neutral", "displayName": "Tinta verdosa", "canonical": "#1D2A20" },
+      "tinta-suave": { "role": "neutral", "displayName": "Tinta suave", "canonical": "#4A5A4D" },
+      "suelo": { "role": "neutral", "displayName": "Suelo del neomorfismo", "canonical": "#F1F4EA" },
+      "suelo-centro": { "role": "neutral", "displayName": "Centro de viñeta", "canonical": "#F7F9F2" },
+      "suelo-borde": { "role": "neutral", "displayName": "Borde de viñeta", "canonical": "#E9EDE2" },
+      "crema": { "role": "neutral", "displayName": "Crema", "canonical": "#FBF6E8" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Titular de bienvenida; carga todo el peso, nunca lleva kicker encima." },
+      "body": { "displayName": "Entrada de campo", "purpose": "Texto escrito por el usuario dentro de los pozos." },
+      "subtitle": { "displayName": "Subtítulo", "purpose": "Línea descriptiva bajo el display." },
+      "label-flotante": { "displayName": "Etiqueta flotante", "purpose": "Etiqueta elevada con el campo enfocado o lleno; verde vivo." }
+    },
+    "shadows": [
+      { "name": "extruida", "value": "dark 13px 13px 28px rgba(29,42,32,0.16) + light -13px -13px 28px #FFFFFF", "purpose": "Elementos que sobresalen (medallón)." },
+      { "name": "hundida", "value": "inset stroke tinta 14% arriba-izquierda + blanco 90% abajo-derecha, blur 5px", "purpose": "Pozos: campos de texto y alertas; affordance de escritura." },
+      { "name": "asiento-boton", "value": "0 10px 22px rgba(13,59,35,0.32), spread -4; al pulsar 0 3px 10px rgba(13,59,35,0.16)", "purpose": "Sombra proyectada del botón primario; se recoge al pulsar." },
+      { "name": "aura-foco", "value": "0 5px 16px rgba(245,194,17,0.22), spread 1 + borde oro 1.4px", "purpose": "Único resplandor; ligado exclusivamente al foco de campo." }
+    ],
+    "motion": [
+      { "name": "transicion-superficie", "value": "220ms easeOutCubic", "purpose": "Transiciones de foco y degradados de pozos." },
+      { "name": "hundimiento-boton", "value": "escala 0.985 en 140ms easeOut", "purpose": "Feedback de pulsación del botón primario." },
+      { "name": "arco-progreso", "value": "1 vuelta / 1500ms, StrokeCap redondo 2.5px oro", "purpose": "Único movimiento autónomo: progreso de envío de credenciales." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Pozo de campo",
+      "kind": "input",
+      "refersTo": "pozo-campo",
+      "description": "Campo hundido neomórfico; el foco lo enmarca en oro.",
+      "html": "<div class=\"ds-pozo\"><span class=\"ds-pozo-icono\">&#128100;</span><input class=\"ds-pozo-input\" placeholder=\"Usuario\" /></div>",
+      "css": ".ds-pozo { display:flex; align-items:center; gap:12px; padding:18px; border-radius:22px; background:linear-gradient(180deg, rgba(29,42,32,0.045), rgba(255,255,255,0.6)), #F1F4EA; box-shadow: inset 2.5px 2.5px 5px rgba(29,42,32,0.14), inset -2.5px -2.5px 5px rgba(255,255,255,0.9); } .ds-pozo:focus-within { box-shadow: inset 2.5px 2.5px 5px rgba(29,42,32,0.14), inset -2.5px -2.5px 5px rgba(255,255,255,0.9), 0 5px 16px rgba(245,194,17,0.22); border: 1.4px solid #F5C211; } .ds-pozo-icono { color:#4A5A4D; } .ds-pozo-input { border:none; background:transparent; outline:none; font-size:16px; font-weight:500; color:#1D2A20; width:100%; } .ds-pozo-input::placeholder { color:#4A5A4D; }"
+    },
+    {
+      "name": "Botón primario",
+      "kind": "button",
+      "refersTo": "boton-primario",
+      "description": "Único elemento saturado del viewport; se hunde al pulsar.",
+      "html": "<button class=\"ds-boton\">Ingresar</button>",
+      "css": ".ds-boton { width:100%; height:58px; border:none; border-radius:22px; font-size:16.5px; font-weight:700; letter-spacing:0.3px; color:#FBF6E8; background:linear-gradient(135deg, #17573A, #0D3B23); box-shadow:0 10px 22px rgba(13,59,35,0.32); cursor:pointer; transition: transform 140ms ease-out, box-shadow 180ms ease-out, background 180ms ease-out; } .ds-boton:hover { background:linear-gradient(135deg, #17573A, #0D3B23); } .ds-boton:active { transform: scale(0.985); background:#0D3B23; box-shadow:0 3px 10px rgba(13,59,35,0.16); } .ds-boton:focus-visible { outline:none; box-shadow:0 10px 22px rgba(13,59,35,0.32), 0 5px 16px rgba(245,194,17,0.22); }"
+    },
+    {
+      "name": "Alerta error",
+      "kind": "chip",
+      "refersTo": "alerta-error",
+      "description": "Pozo hundido tintado; icono tomate, texto rojo oscuro legible.",
+      "html": "<div class=\"ds-alerta ds-alerta-error\"><span>!</span><p>No se pudo iniciar sesión. Revise su contraseña.</p></div>",
+      "css": ".ds-alerta { display:flex; gap:10px; padding:13px 16px; border-radius:16px; background:rgba(212,41,30,0.07); box-shadow: inset 2.5px 2.5px 5px rgba(212,41,30,0.35), inset -2.5px -2.5px 5px rgba(255,255,255,0.9); } .ds-alerta-error span { color:#D4291E; font-weight:700; } .ds-alerta-error p { margin:0; font-size:13.5px; line-height:1.4; color:#B02A1C; font-weight:500; }"
+    },
+    {
+      "name": "Medallón de progreso",
+      "kind": "custom",
+      "refersTo": "medallon",
+      "description": "Círculo extruido con el logo; arco de oro orbita su borde durante el envío.",
+      "html": "<div class=\"ds-medallon\"><svg class=\"ds-arco\" viewBox=\"0 0 136 136\"><circle cx=\"68\" cy=\"68\" r=\"65.5\" /></svg><div class=\"ds-logo\">CRISOY</div></div>",
+      "css": ".ds-medallon { position:relative; width:136px; height:136px; border-radius:50%; background:#F1F4EA; box-shadow: 13px 13px 28px rgba(29,42,32,0.16), -13px -13px 28px #FFFFFF; display:flex; align-items:center; justify-content:center; } .ds-logo { width:82px; height:82px; display:flex; align-items:center; justify-content:center; font-weight:900; color:#0D3B23; } .ds-arco { position:absolute; inset:-9px; animation: ds-girar 1500ms linear infinite; opacity:0; } .ds-medallon.enviando .ds-arco { opacity:1; } .ds-arco circle { fill:none; stroke:#F5C211; stroke-width:2.5; stroke-linecap:round; stroke-dasharray:74 340; } @keyframes ds-girar { to { transform: rotate(360deg); } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Piedra esculpida por luz",
+    "overview": "CRISOY es una herramienta de trabajo de campo donde cada pantalla es primero una tarea. La pantalla de autenticación estrena el mundo neomórfico de la marca: una superficie blanca verdosa esculpida únicamente por luz y sombra — pozos hundidos donde se escribe, un medallón extruido que sostiene el logo, y un único bloque verde profundo que es la única acción. La profundidad comunica affordance: lo hundido se toca, lo extruido se ve.",
+    "keyCharacteristics": [
+      "Elementos del color del suelo: la profundidad nace de doble sombra, nunca de bordes o rellenos distintos.",
+      "Un solo elemento saturado por viewport: el botón verde profundo.",
+      "El oro solo aparece en estados: foco de campo, progreso de envío, detalles del logo.",
+      "Sin greys neutros: todo tono secundario hereda el verde de la marca."
+    ],
+    "rules": [
+      { "name": "La Regla del Oro Escaso", "body": "El oro solo existe en estados (foco, progreso) y en el logo. Si aparece en reposo, el amarillo dejó de significar atención.", "section": "colors" },
+      { "name": "La Regla del Único Verde", "body": "Un solo elemento verde saturado por viewport: la acción principal. Todo lo demás se expresa en luz y sombra.", "section": "colors" },
+      { "name": "La Regla de la Luz Única", "body": "La luz viene siempre de arriba-izquierda: sombra oscura abajo-derecha, highlight arriba-izquierda, también dentro de los pozos.", "section": "elevation" },
+      { "name": "La Regla del Pozo", "body": "Lo que se escribe se hunde; lo que se lee u observa sobresale. La profundidad es affordance, no adorno.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do usar el oro solo para foco, progreso y detalles del logo.",
+      "Do esculpir por doble sombra: elemento del color del suelo, luz de arriba-izquierda.",
+      "Do mantener un solo elemento saturado por viewport.",
+      "Do tintar todo texto secundario del verde de la marca (tinta suave), nunca gris neutro.",
+      "Do traducir estado a profundidad: pulsado = hundido, foco = aura, envío = arco de oro."
+    ],
+    "donts": [
+      "Don't combinar borde y sombra amplia en la misma superficie.",
+      "Don't usar el oro como texto o relleno sobre suelos claros; para advertencias usar ámbar #B7791F.",
+      "Don't añadir kickers/eyebrows sobre los títulos.",
+      "Don't meter gradientes, glass ni blur decorativos.",
+      "Don't suavizar la paleta con grises: el sistema es verde/blanco/amarillo/negro verdoso."
+    ]
+  }
+}
