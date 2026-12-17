@@ -94,6 +94,13 @@ class Sesion extends ChangeNotifier {
     _set(EstadoSesion.dentro);
   }
 
+  /// Pide el correo con el enlace para crear una nueva contraseña. Devuelve el mensaje
+  /// del servidor, que no revela si la cuenta existe.
+  Future<String> solicitarRecuperacion(String identificador) async {
+    final r = await api.post('/auth/recuperar', {'identificador': identificador.trim()}) as Map<String, dynamic>;
+    return r['mensaje'] as String;
+  }
+
   Future<void> cambiarPassword(String actual, String nueva) async {
     final r = await api.post('/auth/cambiar-password', {
       'actual': actual,

@@ -46,6 +46,10 @@ Permisos por defecto:
 
 Los pagos QR quedan «por verificar» hasta que el Administrador encuentra en el extracto el depósito del titular indicado y lo confirma en el panel web.
 
+## Contraseña olvidada
+
+En el ingreso, «¿Olvidó su contraseña?» pide el usuario o el correo y solicita el enlace al backend (`POST /auth/recuperar`). El enlace llega por correo, vence en 15 minutos y abre la página web donde se crea la nueva contraseña, que sirve para la app y la web. Sin correo registrado, la restablece el Administrador en el panel.
+
 ## Estructura
 
 ```

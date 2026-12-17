@@ -7,6 +7,7 @@ import 'package:cris_app/pantallas/cambiar_password.dart';
 import 'package:cris_app/pantallas/inicio.dart';
 import 'package:cris_app/pantallas/login.dart';
 import 'package:cris_app/pantallas/jornadas/jornadas.dart';
+import 'package:cris_app/pantallas/recuperar_password.dart';
 import 'package:cris_app/pantallas/ventas/ventas.dart';
 import 'package:cris_app/tema.dart';
 import 'package:cris_app/widgets/cantidades.dart';
@@ -21,6 +22,9 @@ class _BindingVisual extends AutomatedTestWidgetsFlutterBinding {
   bool get disableShadows => false;
 }
 
+const _mensajeRecuperar =
+    'Si la cuenta existe y tiene un correo registrado, recibirá un enlace para crear una nueva contraseña.';
+
 // Datos locales de prueba: ninguna petición ni escritura al servidor real.
 class _ApiPrueba extends ClienteApi {
   _ApiPrueba({this.conDatos = false, this.conJornada = false});
@@ -30,6 +34,18 @@ class _ApiPrueba extends ClienteApi {
   /// El vendedor tiene una jornada abierta.
   final bool conJornada;
   final consultas = <String>[];
+
+  /// Cuerpos enviados a «recuperar contraseña» y, si se indica, el error con que responde.
+  final recuperaciones = <Object?>[];
+  ApiError? errorRecuperar;
+
+  @override
+  Future<dynamic> post(String ruta, [Object? cuerpo, Duration? espera]) async {
+    if (ruta != '/auth/recuperar') throw StateError('Ruta de prueba no prevista: $ruta');
+    recuperaciones.add(cuerpo);
+    if (errorRecuperar != null) throw errorRecuperar!;
+    return {'ok': true, 'mensaje': _mensajeRecuperar};
+  }
 
   @override
   Future<dynamic> get(String ruta, [Map<String, dynamic>? consulta]) async {
@@ -284,6 +300,59 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Ingrese su usuario'), findsOneWidget);
       expect(find.text('Ingrese su contraseña'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('recuperar contraseña: del ingreso al aviso de revisar el correo y volver', (tester) async {
+    final api = _ApiPrueba()..errorRecuperar = ApiError(429, 'DEMASIADOS_INTENTOS', 'Espere unos minutos');
+    await _montar(tester, const PantallaLogin(), sesion: Sesion(api));
+    await tester.enterText(find.widgetWithText(TextFormField, 'Usuario'), ' ana ');
+    await tester.tap(find.text('¿Olvidó su contraseña?'));
+    await tester.pumpAndSettle();
+    expect(find.text('ana'), findsOneWidget);
+    await _captura(tester, 'recuperar-password');
+
+    // Sin datos no se llama al servidor
+    await tester.enterText(find.byType(TextField), '  ');
+    await tester.tap(find.text('Enviar enlace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ingrese su usuario o correo'), findsOneWidget);
+    expect(api.recuperaciones, isEmpty);
+
+    // Un error se muestra y permite reintentar con lo ya escrito
+    await tester.enterText(find.byType(TextField), ' ana@correo.test ');
+    await tester.tap(find.text('Enviar enlace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Espere unos minutos'), findsOneWidget);
+    api.errorRecuperar = null;
+    await tester.tap(find.text('Enviar enlace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Revise su correo'), findsOneWidget);
+    expect(api.recuperaciones, List.filled(2, {'identificador': 'ana@correo.test'}));
+    await _captura(tester, 'recuperar-password-enviado');
+
+    await tester.tap(find.text('Volver al ingreso'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bienvenido'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in [const Size(320, 700), const Size(844, 390)]) {
+    testWidgets('recuperar contraseña cabe en $size con texto grande', (tester) async {
+      await _montar(
+        tester,
+        const PantallaRecuperarPassword(identificador: 'ana'),
+        size: size,
+        escala: 2,
+        sinMovimiento: true,
+        sesion: Sesion(_ApiPrueba()),
+      );
+      await tester.ensureVisible(find.text('Enviar enlace'));
+      await tester.tap(find.text('Enviar enlace'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Volver al ingreso'));
+      expect(find.text('Revise su correo'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }
